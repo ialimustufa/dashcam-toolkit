@@ -52,6 +52,27 @@ Some cameras store GPS readings inside each video file in a format only the make
 
 If the values don't make sense (an unknown layout), the toolkit reports no GPS rather than guessing.
 
+### Telemetry subtitles
+
+ffmpeg can't carry the camera's GPS blocks into a joined or cut file, so the toolkit writes them back as a subtitle track: one cue per GPS reading, timed against the output video. For a join, each clip's readings are offset by where that clip starts in the joined file. For a cut, the start is the keyframe the cut really begins on, not the time asked for, so the subtitles stay in step with the picture. The track is `mov_text` in MP4 and MOV files and SRT in MKV; the video and audio are copied untouched.
+
+### Near misses
+
+`nearmiss` takes the 1-per-second speed and heading, splits the track wherever readings are missing, and removes one-point glitches (a reading far from both neighbours). Then, over every 2-second window:
+
+- **braking or acceleration** = change in speed ÷ time, in g (1 g = 9.81 m/s²);
+- **sideways force** = turn rate (radians per second) × speed (m/s), in g, only above 15 km/h, where GPS heading is steady.
+
+Windows over the threshold are grouped into moments; a hard stop is widened to the whole slow-down for the "36 to 0 km/h in 3 s" description. A sharp turn with a strong turn the other way within about 4 seconds is a swerve. A moment counts as "saved by the camera" if an emergency clip covers its time.
+
+## Contact sheets
+
+`sheet` asks ffmpeg for one frame at each time, scaled down, as raw pixels (several at once), and lays them out itself. The labels are drawn with a small built-in pixel font, because ffmpeg's text filter isn't included in every build.
+
+## Replay page
+
+The page is a single HTML file with the GPS track, the video timelines and the moments embedded as JSON. Each joined video's timeline maps its playback position to the dashcam clock, which is how the map, the chart and both cameras stay in step even across a gap in the recording. The map is [Leaflet](https://leafletjs.com) (loaded from unpkg with an integrity hash) with OpenStreetMap tiles; if it can't load, the page draws the route itself.
+
 ## Output folders
 
 Results go into `dashcam-output/` next to the footage. A marker file, `.dashcam-output`, is put in it, and scans skip any folder with that marker or that name, so results are never processed as footage, even if you move them.

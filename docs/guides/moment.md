@@ -2,6 +2,8 @@
 
 You know roughly when something happened: someone cut you off, a deer crossed, a beautiful view. `moment` cuts the footage around that time from every camera and saves a still frame.
 
+Don't know the time? [Find it by looking](find-by-looking.md), or let [`nearmiss`](near-misses.md) find hard braking and swerves.
+
 !!! tip "Ask your agent"
     *"Get me the clip from 4:57 pm yesterday, 30 seconds either side"*.
 
@@ -12,8 +14,10 @@ python3 scripts/dashcam.py moment ~/Dashcam --at "2026-11-19 16:57:05"
 ```text
 Moment 2026-11-19 16:57:05  (from 16:56:35 to 16:57:35)
   front: 2026-11-19_16-57-05_front.mp4  (61 s from NO20261119-165401-000825F.MP4, NO20261119-165701-000826F.MP4)
+         telemetry: speed and position added as a subtitle track
          snapshot: 2026-11-19_16-57-05_front.jpg
   rear: 2026-11-19_16-57-05_rear.mp4  (61 s from NO20261119-165401-000825B.MP4, NO20261119-165701-000826B.MP4)
+         telemetry: speed and position added as a subtitle track
          snapshot: 2026-11-19_16-57-05_rear.jpg
 
 At that moment: 36 km/h, heading 90°, at 0°7.410'W, 51°30.102'N
@@ -58,4 +62,5 @@ Cuts are lossless, so they start on a keyframe. Dashcams write one every second,
 | `--camera front\|rear\|interior\|all` | Only this camera. |
 | `--mute` | Leave out the audio. |
 | `--no-snapshot` | Don't save a still. |
+| `--no-telemetry` | Don't add the speed and position subtitle track. |
 | `--out DIR` | Where to save. Default `dashcam-output/moments`. |

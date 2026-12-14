@@ -1,6 +1,6 @@
 # Roadmap
 
-Version 1.0 covers the core jobs: import, trips, moment, events, evidence packs, privacy and the drive log. These are next, roughly in order. Ideas and sample footage are welcome: open an issue.
+Version 1.1 covers import, trips (with telemetry subtitles), moment, events, evidence packs, privacy, the drive log, near misses, contact sheets for finding a moment by eye, and the drive replay page. These are next, roughly in order. Ideas and sample footage are welcome: open an issue.
 
 ## Next
 
@@ -9,7 +9,7 @@ Version 1.0 covers the core jobs: import, trips, moment, events, evidence packs,
 - [ ] **share**: compress a clip for WhatsApp, email or social media (size or length target), optionally with `privacy` applied.
 - [ ] **timelapse**: a whole drive sped up 8x, 16x or 32x, so a 40-minute drive becomes a 2-minute video.
 - [ ] **dual-view**: front and rear side by side or picture-in-picture, in sync.
-- [ ] **route-map**: a picture or HTML map of a drive's route, coloured by speed.
+- [ ] **route-map**: a picture (PNG) of a drive's route, coloured by speed, for reports and sharing. The replay page already shows the route on an interactive map.
 - [ ] **gps-export**: GPX, KML or CSV straight from clips, without joining anything, and a speed graph.
 
 ## Cameras
@@ -18,6 +18,7 @@ Version 1.0 covers the core jobs: import, trips, moment, events, evidence packs,
 - [ ] Read GPS from more cameras: Viofo and other Novatek layouts, BlackVue `.gps` NMEA files, Nextbase, and GoPro GPMF (GoPros are often used as dashcams).
 - [ ] Confirm the 70mai parking-mode prefix (`PA`?) and its timing.
 - [ ] Emergency-clip pre-roll for brands other than 70mai.
+- [ ] Decode the rest of the 70mai GPS block. It holds more values that change about 4 to 5 times a second (a float at 0x15d, integers at 0x161, 0x165 and 0x169, and a status string at about 0x1dd), possibly the G-sensor. Tests so far found no link to the GPS motion, so `nearmiss` doesn't use them yet.
 
 ## Ideas
 

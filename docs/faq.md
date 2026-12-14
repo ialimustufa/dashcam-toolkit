@@ -6,7 +6,7 @@ No. Joining, cutting and stripping copy the camera's video exactly; nothing is r
 
 ## Does it upload my footage anywhere?
 
-No. Everything runs on your computer. There's no account and no network access, except the installer downloading the tool from GitHub.
+No. Everything runs on your computer. There's no account and no network access, except the installer downloading the tool from GitHub, and the map on a [replay page](guides/replay.md), which your browser loads from OpenStreetMap (turn it off with `--no-map`).
 
 ## Which dashcams does it work with?
 
@@ -14,7 +14,15 @@ Any camera that records ordinary video files. 70mai is tested in detail, includi
 
 ## Why don't my joined videos show the map in the 70mai app?
 
-The maker's app reads a hidden GPS track that ffmpeg can't copy into new files. `trips` saves the route as a `.gpx` file instead, which works in Google Earth and most map apps. The speed and location stamp on the picture is always kept.
+The maker's app reads a hidden GPS track that ffmpeg can't copy into new files. Instead, `trips` puts the speed, heading and position in the video as subtitles, saves the route as a `.gpx` file for Google Earth and other map apps, and `replay` shows the video on a map. The speed and location stamp on the picture is always kept.
+
+## How does it find near misses without a G-sensor?
+
+From the GPS speed and heading, which the camera records once a second. A fast drop in speed is hard braking; a fast change of direction at speed is a sharp turn or swerve. It's averaged over 2 seconds, so it catches driving events well but reads short jolts lower than a G-sensor would. See [Near misses](guides/near-misses.md).
+
+## The replay page shows the map but no video
+
+The browser can't play the video's format. Most dashcams record HEVC (H.265), which Safari plays, and Chrome and Edge play where the computer supports it. Firefox usually can't.
 
 ## Why are the joined or private files smaller than the originals?
 

@@ -11,6 +11,8 @@ import csv
 import datetime as dt
 import hashlib
 import importlib.util
+import json
+import re
 import shutil
 import struct
 import subprocess
@@ -50,6 +52,12 @@ def stream_types(path):
     return [s["codec_type"] for s in ffprobe_json(path)["streams"]]
 
 
+def subtitles(path):
+    r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-map", "0:s:0", "-f", "srt", "-"],
+                       capture_output=True, text=True, check=True)
+    return r.stdout
+
+
 def duration(path):
     return float(ffprobe_json(path)["format"]["duration"])
 
@@ -80,9 +88,10 @@ def nmea(deg):
     return int(round((d * 100 + (deg - d) * 60) * 1e5))
 
 
-def add_fake_70mai_gps(path, start_lat, start_lon, speed_kmh=36, heading=90):
+def add_fake_70mai_gps(path, start_lat, start_lon, speed_kmh=36, heading=90, speeds=None):
     """Insert a 70mai-style GPS track: one 'freeGPS' block per frame (changing once per second),
-    stored in a 'free' box before moov and indexed by a 'gps ' box inside moov."""
+    stored in a 'free' box before moov and indexed by a 'gps ' box inside moov.
+    `speeds`: optional speed for each second (otherwise speed_kmh throughout)."""
     data = bytearray(path.read_bytes())
     pos = 0
     moov = None
@@ -96,10 +105,12 @@ def add_fake_70mai_gps(path, start_lat, start_lon, speed_kmh=36, heading=90):
     frames = int(round(duration(path) * FPS))
     block_size = 0x40
     blocks = bytearray()
-    metres_per_s = speed_kmh / 3.6
+    per_sec = list(speeds) if speeds else [speed_kmh] * (frames // FPS + 1)
+    per_sec += [per_sec[-1]] * (frames // FPS + 1 - len(per_sec))
     for i in range(frames):
         sec = i // FPS
-        lon = start_lon + (metres_per_s * sec) / (111320 * 0.94)   # heading east
+        speed_kmh = per_sec[sec]
+        lon = start_lon + sum(per_sec[:sec]) / 3.6 / (111320 * 0.62)   # heading east
         b = bytearray(block_size)
         struct.pack_into(">I", b, 0, block_size)
         b[4:12] = b"freeGPS "
@@ -117,6 +128,10 @@ def add_fake_70mai_gps(path, start_lat, start_lon, speed_kmh=36, heading=90):
     path.write_bytes(bytes(data[:moov]) + free_box + bytes(moov_box))
 
 
+# Drive 1 brakes hard in its second clip (36 to 4 km/h in 2 s, about 0.45 g) and stops in the third.
+DRIVE1_SPEEDS = [[36, 36, 36, 36], [36, 36, 20, 4], [0, 0, 0, 0]]
+
+
 def make_card(root, with_gps=True):
     """A fake 70mai card: drive 1 = 3 clips per camera (16:54:01, :05, :09), drive 2 = 1 clip at 17:30:00,
     plus one emergency clip per camera at 2026-11-10 10:13:49."""
@@ -127,7 +142,8 @@ def make_card(root, with_gps=True):
             p = root / "Normal" / folder / f"NO{t:%Y%m%d-%H%M%S}-{825 + k:06d}{cam}.MP4"
             make_clip(p)
             if with_gps and cam == "F":
-                add_fake_70mai_gps(p, 51.5007 + k * 0.001, -0.1246 + k * 0.001)
+                add_fake_70mai_gps(p, 51.5007 + k * 0.001, -0.1246 + k * 0.001,
+                                   speeds=DRIVE1_SPEEDS[k] if k < 3 else None)
     for cam, folder in (("F", "Front"), ("B", "Back")):
         p = root / "Events" / folder / f"EV20261110-101349-000278{cam}.MP4"
         make_clip(p, seconds=6)
@@ -167,6 +183,79 @@ class TestParsing(unittest.TestCase):
     def test_nmea_conversion(self):
         self.assertAlmostEqual(dashcam._nmea_to_deg(513004200), 51.5007, places=5)
         self.assertAlmostEqual(dashcam._nmea_to_deg(-747600), -0.1246, places=5)
+
+
+def track(speeds, headings=None, start=dt.datetime(2026, 11, 19, 16, 0, 0), gap_after=None):
+    """GPS points once a second (London), for testing the near-miss finder without video."""
+    pts, t = [], start
+    headings = headings or [90] * len(speeds)
+    for k, (v, h) in enumerate(zip(speeds, headings)):
+        pts.append(dashcam.GpsPoint(t, 51.5007, -0.1246 + k * 0.0001, float(v), float(h), 10.0))
+        t += dt.timedelta(seconds=11 if gap_after == k else 1)
+    return pts
+
+
+class TestNearMiss(unittest.TestCase):
+    def find(self, *args, **kw):
+        return dashcam.find_manoeuvres(track(*args, **kw))[0]
+
+    def test_hard_braking(self):
+        found = self.find([50] * 5 + [50, 35, 20, 5, 0] + [0] * 3)
+        self.assertEqual([m.kind for m in found], ["hard braking"])
+        m = found[0]
+        self.assertAlmostEqual(m.g, 15 / 3.6 / 9.81, places=2)
+        self.assertEqual((m.speed_from, m.speed_to), (50, 0))
+        self.assertIn("50 to 0 km/h", m.label)
+
+    def test_sharp_acceleration(self):
+        found = self.find([0] * 4 + [0, 12, 24, 36] + [36] * 3)
+        self.assertEqual([m.kind for m in found], ["sharp acceleration"])
+
+    def test_gentle_driving_finds_nothing(self):
+        self.assertEqual(self.find([30, 32, 35, 37, 36, 33, 30, 27, 25, 25]), [])
+
+    def test_one_point_glitch_is_ignored(self):
+        self.assertEqual(self.find([40] * 5 + [5] + [40] * 5), [])
+
+    def test_gap_in_gps_is_not_braking(self):
+        self.assertEqual(self.find([40, 40, 40, 0, 0, 0], gap_after=2), [])
+
+    def test_sharp_turn(self):
+        found = self.find([30] * 8, [0, 0, 0, 30, 60, 90, 90, 90])
+        self.assertEqual([(m.kind, m.direction) for m in found], [("sharp turn", "right")])
+
+    def test_swerve(self):
+        found = self.find([60] * 8, [0, 0, 0, 15, 30, 15, 0, 0])
+        self.assertEqual([(m.kind, m.direction) for m in found], [("swerve", "right")])
+
+    def test_slow_turns_are_ignored(self):
+        self.assertEqual(self.find([10] * 8, [0, 0, 0, 30, 60, 90, 90, 90]), [])
+
+    def test_turn_across_north(self):
+        found = self.find([30] * 8, [300, 300, 300, 330, 0, 30, 30, 30])
+        self.assertEqual([(m.kind, m.direction) for m in found], [("sharp turn", "right")])
+
+
+class TestTelemetry(unittest.TestCase):
+    def test_srt_follows_the_timeline(self):
+        t0 = dt.datetime(2026, 11, 19, 16, 0, 0)
+        pts = track([10, 20, 30, 40, 50, 60], start=t0)
+        # 2 s from 16:00:00, then 2 s from 16:00:03 (a later clip joined straight after it)
+        timeline = [(0.0, t0, 2.0), (2.0, t0 + dt.timedelta(seconds=3), 2.0)]
+        note = [(t0 + dt.timedelta(seconds=3), t0 + dt.timedelta(seconds=3), "Hard braking")]
+        srt = dashcam.telemetry_srt(timeline, pts, note)
+        cues = srt.strip().split("\n\n")
+        self.assertEqual(len(cues), 4)
+        self.assertEqual(cues[0].splitlines()[1:3], ["00:00:00,000 --> 00:00:01,000", "16:00:00   10 km/h   90° E"])
+        self.assertEqual(cues[2].splitlines()[1:4], ["00:00:02,000 --> 00:00:03,000", "Hard braking",
+                                                    "16:00:03   40 km/h   90° E"])
+        self.assertEqual(dashcam.srt_time(3725.5), "01:02:05,500")
+
+    def test_compass_and_font(self):
+        self.assertEqual([dashcam.compass(h) for h in (0, 44, 90, 200, 350)], ["N", "NE", "E", "S", "N"])
+        for ch, rows in dashcam.FONT_5X7.items():
+            self.assertEqual(len(rows), 7, ch)
+            self.assertTrue(all(0 <= r < 32 for r in rows), ch)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
@@ -211,7 +300,10 @@ class TestCommands(unittest.TestCase):
         originals = sorted((self.card / "Normal" / "Front").glob("NO20261119-1654*F.MP4"))
         self.assertEqual(video_packet_hashes(front), video_packet_hashes(*originals))
         self.assertAlmostEqual(duration(front), 3 * CLIP_SECONDS, delta=0.5)
-        self.assertIn("audio", stream_types(front))
+        self.assertEqual(stream_types(front), ["video", "audio", "subtitle"])
+        srt = subtitles(front)
+        self.assertIn("00:00:00,000 --> 00:00:01,000\n16:54:01   36 km/h   90° E\n51.50070, -0.12460", srt)
+        self.assertIn("16:54:12", srt)
         gpx = (out / "2026-11-19_16-54_to_16-54.gpx").read_text()
         self.assertEqual(gpx.count("<trkpt"), 3 * CLIP_SECONDS)
         again = run("trips", self.card, "--out", out)
@@ -220,10 +312,14 @@ class TestCommands(unittest.TestCase):
     def test_trips_mute(self):
         out = self.out("trips-mute")
         run("trips", self.card, "--out", out, "--mute", "--camera", "rear")
-        files = list(out.glob("*.mp4"))
+        files = sorted(out.glob("*.mp4"))
         self.assertEqual(len(files), 2)
         for f in files:
-            self.assertEqual(stream_types(f), ["video"])
+            # No audio; the rear video still gets the front camera's GPS as a subtitle track.
+            self.assertEqual(stream_types(f), ["video", "subtitle"])
+        run("trips", self.card, "--out", self.out("trips-plain"), "--camera", "rear", "--no-telemetry")
+        for f in (self.tmp / "out" / "trips-plain").glob("*.mp4"):
+            self.assertEqual(stream_types(f), ["video", "audio"])
 
     def test_moment_across_clips(self):
         out = self.out("moments")
@@ -234,6 +330,9 @@ class TestCommands(unittest.TestCase):
         self.assertTrue((out / "2026-11-19_16-54-06_front.jpg").exists())
         self.assertIn("km/h", r.stdout)
         self.assertTrue((out / "2026-11-19_16-54-06_rear.mp4").exists())
+        self.assertIn("subtitle", stream_types(f))
+        first = subtitles(f).splitlines()[2]
+        self.assertRegex(first, r"^16:54:0[23]   36 km/h")    # starts at the keyframe at or before 16:54:03
 
     def test_moment_needs_date_when_ambiguous(self):
         r = run("moment", self.card, "--at", "16:54", "--out", self.out("m2"), check=False)
@@ -309,7 +408,8 @@ class TestCommands(unittest.TestCase):
         csv_path = self.out("log") / "log.csv"
         r = run("log", self.card, "--csv", csv_path)
         self.assertIn("Total: 2 drive(s)", r.stdout)
-        rows = list(csv.DictReader(open(csv_path)))
+        with open(csv_path) as f:
+            rows = list(csv.DictReader(f))
         self.assertEqual(len(rows), 2)
         self.assertGreater(float(rows[0]["distance_km"]), 0)
         self.assertEqual(rows[0]["max_speed_kmh"], "36")
@@ -322,6 +422,59 @@ class TestCommands(unittest.TestCase):
         run("moment", work, "--at", "2026-11-19 16:54:03", "--before", "1", "--after", "1")
         self.assertTrue((work / "dashcam-output" / "trips").exists())
         self.assertIn("Found 8 clips", run("scan", work).stdout)
+
+    def test_nearmiss(self):
+        r = run("nearmiss", self.card, "--json")
+        found = json.loads(r.stdout)["moments"]
+        self.assertEqual([m["kind"] for m in found], ["hard braking"])
+        self.assertEqual(found[0]["time"][:15], "2026-11-19 16:5")
+        self.assertEqual((found[0]["speed_from_kmh"], found[0]["speed_to_kmh"]), (36, 0))
+        self.assertIsNone(found[0]["saved_by_camera"])
+        out = self.out("near-misses")
+        r = run("nearmiss", self.card, "--reel", "--before", "2", "--after", "2", "--out", out)
+        self.assertIn("NOT saved by the camera", r.stdout)
+        clips = sorted(p.name for p in out.glob("2026-*.mp4"))
+        self.assertEqual(len(clips), 2, r.stdout)        # front and rear
+        self.assertTrue(all("hard-braking" in n for n in clips))
+        reel = out / "near-misses_2026-11-19_front.mp4"
+        self.assertTrue(reel.exists(), r.stdout)
+        self.assertIn("Hard braking 0.4", subtitles(reel))
+        quiet = run("nearmiss", self.card, "--brake-g", "0.9")
+        self.assertIn("Nothing that strong", quiet.stdout)
+
+    def test_sheet(self):
+        out = self.out("sheets")
+        r = run("sheet", self.card, "--every", "1", "--tile-width", "160", "--json", "--out", out)
+        sheets = json.loads(r.stdout)
+        drive1 = [s for s in sheets if s["from"].startswith("2026-11-19 16:54")]
+        self.assertEqual(len(drive1), 1)
+        frames = drive1[0]["frames"]
+        self.assertEqual(len(frames), 3 * CLIP_SECONDS)
+        self.assertEqual((frames[0]["time"], frames[0]["speed_kmh"]), ("2026-11-19 16:54:01", 36))
+        img = ffprobe_json(drive1[0]["sheet"])["streams"][0]
+        self.assertEqual(img["width"], 2 * 10 + 4 * 160 + 3 * 6)
+        self.assertTrue(any(s["frames"][0]["clip"].startswith("EV") for s in sheets))  # emergency-only day too
+        r = run("sheet", self.card, "--from", "2026-11-19 16:54:05", "--to", "2026-11-19 16:54:07", "--every", "1",
+                "--out", out)
+        self.assertIn("3 frames", r.stdout)
+
+    def test_replay(self):
+        out = self.out("replay")
+        r = run("replay", self.card, "--drive", "1", "--out", out)
+        page = out / "2026-11-19_16-54_to_16-54_replay.html"
+        self.assertTrue(page.exists(), r.stdout)
+        html = page.read_text()
+        self.assertIn("leaflet.js", html)
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S).group(1))
+        self.assertEqual(len(data["points"]), 3 * CLIP_SECONDS)
+        self.assertEqual(sorted(v["camera"] for v in data["videos"]), ["front", "rear"])
+        for v in data["videos"]:
+            self.assertTrue((out / v["name"]).exists())
+            self.assertEqual(len(v["timeline"]), 3)
+        self.assertEqual([e["kind"] for e in data["events"]], ["hard braking"])
+        r = run("replay", self.card, "--drive", "1", "--no-map", "--out", out)
+        self.assertIn("skip", r.stdout)                     # reuses the joined videos
+        self.assertNotIn("leaflet.js", page.read_text())
 
     def assert_checksums(self, folder):
         lines = (folder / "SHA256SUMS").read_text().splitlines()

@@ -11,6 +11,9 @@ dashcam: a toolkit for dashcam footage.
     dashcam.py pack    PATH... --at TIME   evidence pack for an incident
     dashcam.py privacy PATH...             remove audio / GPS / location, blur the stamp
     dashcam.py log     PATH...             drive log with distance and speed
+    dashcam.py nearmiss PATH...            find hard braking, acceleration and sharp turns
+    dashcam.py sheet   PATH...             contact sheets of frames, for finding moments by eye
+    dashcam.py replay  PATH...             a page per drive: video, map and speed chart in sync
 
 Run `dashcam.py <command> --help` for the options of each command.
 Needs Python 3.8+ and ffmpeg/ffprobe. No other dependencies.
@@ -36,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts", ".avi"}
 OUTPUT_DIR_NAME = "dashcam-output"   # default output folder; never scanned as footage
@@ -89,7 +92,7 @@ def file_stamp(t: dt.datetime, seconds: bool = True) -> str:
 
 
 def dms(value: float, pos: str, neg: str) -> str:
-    """Degrees and decimal minutes, like the dashcam's own stamp: 72°50.799'E."""
+    """Degrees and decimal minutes, like the dashcam's own stamp: 0°7.476'W."""
     hemi = pos if value >= 0 else neg
     value = abs(value)
     deg = int(value)
@@ -676,12 +679,113 @@ def trip_gps(trip: Trip) -> List[GpsPoint]:
     return []
 
 
+# --------------------------------------------------------------------------- telemetry subtitles
+
+# Where each stretch of an output video came from: (offset in the output, real start time, seconds).
+Timeline = List[Tuple[float, dt.datetime, float]]
+
+
+def compass(heading: float) -> str:
+    return ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[int(((heading % 360) + 22.5) // 45) % 8]
+
+
+def srt_time(seconds: float) -> str:
+    ms = int(round(max(0.0, seconds) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def telemetry_srt(timeline: Timeline, points: Sequence[GpsPoint],
+                  notes: Sequence[Tuple[dt.datetime, dt.datetime, str]] = ()) -> str:
+    """Subtitles showing the time, speed, heading and position, once a second, aligned to the video.
+    `notes`: (from, to, text) shown as an extra first line during that time."""
+    cues = []
+    for off, abs0, dur in timeline:
+        seg_end = abs0 + dt.timedelta(seconds=dur)
+        seg = [p for p in points if abs0 <= p.time < seg_end]
+        for i, p in enumerate(seg):
+            rel = (p.time - abs0).total_seconds()
+            nxt = (seg[i + 1].time - abs0).total_seconds() if i + 1 < len(seg) else dur
+            end = min(nxt, rel + 1.5, dur)
+            if end - rel < 0.05:
+                continue
+            text = (f"{p.time:%H:%M:%S}   {p.speed_kmh:.0f} km/h   {p.heading:.0f}° {compass(p.heading)}\n"
+                    f"{p.lat:.5f}, {p.lon:.5f}")
+            note = next((n for a, b, n in notes if a <= p.time <= b), "")
+            if note:
+                text = f"{note}\n{text}"
+            cues.append((off + rel, off + end, text))
+    return "".join(f"{n}\n{srt_time(a)} --> {srt_time(b)}\n{t}\n\n" for n, (a, b, t) in enumerate(cues, 1))
+
+
+def subtitle_args(out: Path) -> List[str]:
+    """Output options for a telemetry subtitle track in this container, or [] if it can't hold one."""
+    suffix = out.suffix.lower()
+    if suffix in (".mp4", ".mov", ".m4v"):
+        codec = "mov_text"
+    elif suffix == ".mkv":
+        codec = "srt"
+    else:
+        return []
+    return ["-c:s", codec, "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=Telemetry",
+            "-metadata:s:s:0", "handler_name=Telemetry", "-disposition:s:0", "default"]
+
+
+def add_telemetry(video: Path, ref: Clip, srt: str) -> bool:
+    """Add a telemetry subtitle track to an existing video, copying everything else unchanged."""
+    args = subtitle_args(video)
+    if not args or not srt.strip():
+        return False
+    tmp = video.with_name(f".{video.stem}.telemetry{video.suffix}")
+    with tempfile.TemporaryDirectory() as td:
+        srt_path = Path(td) / "telemetry.srt"
+        srt_path.write_text(srt, encoding="utf-8")
+        ok, err = run_ffmpeg(["-i", str(video), "-i", str(srt_path), "-map", "0", "-map", "-0:s?", "-map", "1:0",
+                              "-c", "copy"] + args + hevc_tag(ref, video) + [str(tmp)])
+    if ok and abs(media_duration(tmp) - media_duration(video)) <= 1.0:
+        os.replace(tmp, video)
+        return True
+    if tmp.exists():
+        tmp.unlink()
+    if not ok:
+        warn(f"couldn't add the telemetry track: {err}")
+    return False
+
+
+def keyframe_before(clip: Clip, t: float) -> float:
+    """Time of the keyframe at or before t: where a lossless cut starting at t really begins."""
+    if t <= 0.05:
+        return 0.0
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals",
+                        f"{max(0.0, t - 4):.3f}%{t + 0.5:.3f}", "-show_entries", "packet=pts_time,flags",
+                        "-of", "csv=p=0", str(clip.path)], capture_output=True, text=True)
+    best = None
+    for line in r.stdout.splitlines():
+        parts = line.split(",")
+        if len(parts) >= 2 and "K" in parts[1]:
+            try:
+                pt = float(parts[0])
+            except ValueError:
+                continue
+            if pt <= t + 0.001 and (best is None or pt > best):
+                best = pt
+    return best if best is not None else t
+
+
 # --------------------------------------------------------------------------- lossless joining / cutting
 
 def hevc_tag(clip: Clip, out: Path) -> List[str]:
     if clip.vcodec == "hevc" and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
         return ["-tag:v", "hvc1"]      # needed for QuickTime / Photos / iOS playback
     return []
+
+
+def run_timeline(run: Sequence[Clip]) -> Timeline:
+    """Timeline of clips joined back to back."""
+    timeline, offset = [], 0.0
+    for c in run:
+        timeline.append((offset, c.start, c.duration))
+        offset += c.duration
+    return timeline
 
 
 def compatible_runs(clips: Sequence[Clip], with_audio: bool) -> List[List[Clip]]:
@@ -702,22 +806,31 @@ def extradata_hash(path: Path) -> str:
     return r.stdout.strip()
 
 
-def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expected: float) -> bool:
-    """Join files losslessly with ffmpeg's concat demuxer; checks the result's length."""
+def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expected: float,
+                 srt: Optional[str] = None) -> bool:
+    """Join files losslessly with ffmpeg's concat demuxer; checks the result's length.
+    `srt`: optional telemetry subtitles to add as a subtitle track (the video is still copied as is)."""
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as lst:
         lst.write("ffconcat version 1.0\n")
         for p in parts:
             lst.write(f"file {concat_escape(p)}\n")
         list_path = lst.name
+    srt_path = None
     try:
         maps = ["-map", "0:v:0"] + ([] if mute else ["-map", "0:a:0?"])
         # By default the concat demuxer rewrites H.264 to repeat its setup data in every keyframe.
         # When every clip has identical setup data that isn't needed, so packets stay bit-identical.
         same_setup = len({extradata_hash(p) for p in parts}) == 1
         demux = ["-f", "concat", "-safe", "0"] + (["-auto_convert", "0"] if same_setup else [])
-        ok, err = run_ffmpeg(demux + ["-i", list_path] + maps +
-                             ["-c", "copy"] + hevc_tag(ref, out) + [str(tmp_out)])
+        extra_in, extra_out = [], []
+        if srt and subtitle_args(out):
+            with tempfile.NamedTemporaryFile("w", suffix=".srt", delete=False, encoding="utf-8") as sf:
+                sf.write(srt)
+                srt_path = sf.name
+            extra_in, extra_out = ["-i", srt_path], ["-map", "1:0"] + subtitle_args(out)
+        ok, err = run_ffmpeg(demux + ["-i", list_path] + extra_in + maps + extra_out[:2] +
+                             ["-c", "copy"] + extra_out[2:] + hevc_tag(ref, out) + [str(tmp_out)])
         if ok:
             got = media_duration(tmp_out)
             if abs(got - expected) > max(2.0, 0.01 * expected):
@@ -731,6 +844,8 @@ def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expect
         return False
     finally:
         os.unlink(list_path)
+        if srt_path:
+            os.unlink(srt_path)
         if tmp_out.exists():
             tmp_out.unlink()
 
@@ -747,9 +862,9 @@ def cut_piece(clip: Clip, t0: float, t1: float, out: Path, mute: bool) -> bool:
 
 
 def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out: Path,
-                   mute: bool) -> Tuple[bool, float, List[Clip]]:
+                   mute: bool) -> Tuple[bool, float, List[Clip], Timeline]:
     """Cut [ws, we] out of one camera's clips (joining across clip boundaries).
-    Returns (ok, seconds covered, source clips used)."""
+    Returns (ok, seconds covered, source clips used, timeline of the result)."""
     pieces = []
     rank = {"normal": 0, "event": 1, "parking": 2}
     for c in clips:
@@ -760,7 +875,7 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
     # In time order; where normal and emergency footage start together, prefer normal recording.
     pieces.sort(key=lambda x: (x[0].start + dt.timedelta(seconds=x[1]), rank.get(x[0].kind, 3)))
     if not pieces:
-        return False, 0.0, []
+        return False, 0.0, [], []
     # Drop pieces that overlap an earlier one (e.g. an emergency clip covering normal footage).
     chosen, covered_until = [], None
     for c, t0, t1 in pieces:
@@ -775,9 +890,12 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
     covered = sum(t1 - t0 for _, t0, t1 in chosen)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
+    timeline: Timeline = []
     if len(chosen) == 1:
         c, t0, t1 = chosen[0]
         ok = cut_piece(c, t0, t1, tmp_out, mute)
+        if ok:
+            timeline = [(0.0, c.start + dt.timedelta(seconds=keyframe_before(c, t0)), media_duration(tmp_out))]
     else:
         runs = compatible_runs([c for c, _, _ in chosen], with_audio=not mute)
         if len(runs) > 1:
@@ -792,13 +910,17 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
                 ok = ok and cut_piece(c, t0, t1, part, mute)
                 parts.append(part)
             if ok:
-                expected = sum(media_duration(p) for p in parts)
-                ok = concat_files(parts, chosen[0][0], tmp_out, mute, expected)
+                offset = 0.0
+                for (c, t0, _), part in zip(chosen, parts):
+                    d = media_duration(part)
+                    timeline.append((offset, c.start + dt.timedelta(seconds=keyframe_before(c, t0)), d))
+                    offset += d
+                ok = concat_files(parts, chosen[0][0], tmp_out, mute, offset)
     if ok and tmp_out.exists():
         os.replace(tmp_out, out)
     elif tmp_out.exists():
         tmp_out.unlink()
-    return ok, covered, [c for c, _, _ in chosen]
+    return ok, covered, [c for c, _, _ in chosen], timeline
 
 
 def snapshot(clip: Clip, offset: float, out: Path) -> bool:
@@ -833,6 +955,742 @@ def clips_at(clips: Sequence[Clip], camera: str, ws: dt.datetime, we: dt.datetim
     mine = [c for c in clips if c.camera == camera and c.end > ws and c.start < we]
     order = {"normal": 0, "event": 1, "parking": 2}
     return sorted(mine, key=lambda c: (c.start, order.get(c.kind, 3)))
+
+
+# --------------------------------------------------------------------------- near misses (hard braking, sharp turns)
+
+GRAVITY = 9.81
+MIN_TURN_KMH = 15        # below this the GPS heading is too unsteady to measure turning
+TURN_WINDOW_S = 4        # a turn one way and back again within this many seconds is a swerve
+
+
+@dataclass
+class Manoeuvre:
+    kind: str                # "hard braking", "sharp acceleration", "sharp turn" or "swerve"
+    time: dt.datetime        # the sharpest moment
+    g: float                 # strongest force, averaged over 2 seconds, in g
+    start: dt.datetime
+    end: dt.datetime
+    speed_from: float
+    speed_to: float
+    lat: float
+    lon: float
+    direction: str = ""      # "left" or "right" for turns
+    saved_by: str = ""       # emergency clip that already covers this moment, if any
+
+    @property
+    def slug(self) -> str:
+        return self.kind.replace(" ", "-")
+
+    @property
+    def label(self) -> str:
+        secs = max(1, round((self.end - self.start).total_seconds()))
+        if self.kind in ("hard braking", "sharp acceleration"):
+            return (f"{self.kind.capitalize()} {self.g:.2f} g: {self.speed_from:.0f} to {self.speed_to:.0f} km/h "
+                    f"in {secs} s")
+        if self.kind == "sharp turn":
+            return f"Sharp {self.direction} turn {self.g:.2f} g at {self.speed_from:.0f} km/h"
+        return f"Swerve {self.g:.2f} g at {self.speed_from:.0f} km/h ({self.direction} first)"
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "time": self.time.isoformat(sep=" ", timespec="seconds"), "g": round(self.g, 3),
+                "start": self.start.isoformat(sep=" ", timespec="seconds"),
+                "end": self.end.isoformat(sep=" ", timespec="seconds"),
+                "speed_from_kmh": self.speed_from, "speed_to_kmh": self.speed_to, "direction": self.direction,
+                "lat": round(self.lat, 6), "lon": round(self.lon, 6), "saved_by_camera": self.saved_by or None,
+                "description": self.label}
+
+
+def _gps_runs(points: Sequence[GpsPoint], max_gap: float = 1.6) -> List[List[GpsPoint]]:
+    """Split a track where points are missing, so a gap never looks like sudden braking."""
+    runs: List[List[GpsPoint]] = []
+    for p in points:
+        if runs and 0 < (p.time - runs[-1][-1].time).total_seconds() <= max_gap:
+            runs[-1].append(p)
+        else:
+            runs.append([p])
+    return [r for r in runs if len(r) >= 3]
+
+
+def _despike(vals: Sequence[float], limit: float) -> List[float]:
+    """Remove one-point GPS glitches (a value far from both neighbours). A real change, such as a steady
+    fall in speed or the peak of a swerve, stays as it is."""
+    out = list(vals)
+    for i in range(1, len(vals) - 1):
+        mid = sorted(vals[i - 1:i + 2])[1]
+        if abs(vals[i] - mid) > limit:
+            out[i] = mid
+    return out
+
+
+def _unwrap(headings: Sequence[float]) -> List[float]:
+    out = [headings[0]]
+    for h in headings[1:]:
+        out.append(out[-1] + (h - out[-1] + 180) % 360 - 180)
+    return out
+
+
+def _clusters(hits: Sequence[Tuple[int, int, float]]) -> List[List[Tuple[int, int, float]]]:
+    """Group overlapping (i, j, value) windows."""
+    groups: List[List[Tuple[int, int, float]]] = []
+    for h in sorted(hits):
+        if groups and h[0] <= groups[-1][-1][1]:
+            groups[-1].append(h)
+        else:
+            groups.append([h])
+    return groups
+
+
+def find_manoeuvres(points: Sequence[GpsPoint], brake_g: float = 0.3, accel_g: float = 0.3,
+                    turn_g: float = 0.4) -> Tuple[List[Manoeuvre], Dict[str, Tuple[float, Optional[dt.datetime]]]]:
+    """Hard braking, sharp acceleration, sharp turns and swerves, from the 1-per-second GPS speed and heading.
+
+    Forces are averaged over 2 seconds, which smooths out GPS noise (and also means a short jolt reads lower
+    than a G-sensor would show). Returns (manoeuvres strongest first, strongest value of each kind found)."""
+    found: List[Manoeuvre] = []
+    peak: Dict[str, Tuple[float, Optional[dt.datetime]]] = {"braking": (0.0, None), "acceleration": (0.0, None),
+                                                            "turning": (0.0, None)}
+    for run in _gps_runs(points):
+        n = len(run)
+        times = [p.time for p in run]
+        raw = [p.speed_kmh for p in run]
+        v = _despike(raw, 8)
+        hd = _despike(_unwrap([p.heading for p in run]), 45)
+        lon_hits, lat_hits = [], []
+        for i in range(n - 2):
+            j = i + 2
+            secs = (times[j] - times[i]).total_seconds()
+            if not 1.5 <= secs <= 3.2:
+                continue
+            a = (v[j] - v[i]) / 3.6 / secs / GRAVITY
+            lon_hits.append((i, j, a))
+            mid = times[i] + (times[j] - times[i]) / 2
+            if -a > peak["braking"][0]:
+                peak["braking"] = (-a, mid)
+            if a > peak["acceleration"][0]:
+                peak["acceleration"] = (a, mid)
+            seg = v[i:j + 1]
+            if min(seg) >= MIN_TURN_KMH:
+                lat = math.radians(hd[j] - hd[i]) / secs * (sum(seg) / len(seg) / 3.6) / GRAVITY
+                lat_hits.append((i, j, lat))
+                if abs(lat) > peak["turning"][0]:
+                    peak["turning"] = (abs(lat), mid)
+
+        def make(kind: str, group, direction: str = "") -> Manoeuvre:
+            i, j, val = max(group, key=lambda h: abs(h[2]))
+            s, e = group[0][0], group[-1][1]
+            if kind == "hard braking":           # widen to the whole slow-down
+                while s > 0 and v[s - 1] > v[s]:
+                    s -= 1
+                while e < n - 1 and v[e + 1] < v[e]:
+                    e += 1
+            elif kind == "sharp acceleration":
+                while s > 0 and v[s - 1] < v[s]:
+                    s -= 1
+                while e < n - 1 and v[e + 1] > v[e]:
+                    e += 1
+            m = run[(i + j) // 2]
+            speed_from = raw[s] if kind in ("hard braking", "sharp acceleration") else round(sum(v[i:j + 1]) / (j - i + 1))
+            return Manoeuvre(kind, times[i] + (times[j] - times[i]) / 2, abs(val), times[s], times[e],
+                             speed_from, raw[e], m.lat, m.lon, direction)
+
+        for g in _clusters([h for h in lon_hits if h[2] <= -brake_g]):
+            found.append(make("hard braking", g))
+        for g in _clusters([h for h in lon_hits if h[2] >= accel_g]):
+            found.append(make("sharp acceleration", g))
+        for sign, direction in ((1, "right"), (-1, "left")):
+            for g in _clusters([h for h in lat_hits if h[2] * sign >= turn_g]):
+                m = make("sharp turn", g, direction)
+                # A strong turn the other way just before or after makes it a swerve.
+                back = [h for h in lat_hits if h[2] * -sign >= turn_g / 2 and
+                        abs((times[h[0]] - m.time).total_seconds()) <= TURN_WINDOW_S + 1]
+                if back:
+                    other = max(back, key=lambda h: abs(h[2]))
+                    m.kind = "swerve"
+                    m.g = max(m.g, abs(other[2]))
+                    m.direction = direction if times[other[0]] > times[g[0][0]] else ("left" if sign > 0 else "right")
+                    m.start = min(m.start, times[other[0]])
+                    m.end = max(m.end, times[other[1]])
+                found.append(m)
+    # One slow-down can cross the threshold twice, and a swerve is found from both of its halves: keep the
+    # strongest of each overlapping group.
+    found.sort(key=lambda m: -m.g)
+    kept: List[Manoeuvre] = []
+    for m in found:
+        if not any(k.kind == m.kind and m.start <= k.end and k.start <= m.end for k in kept):
+            kept.append(m)
+    return kept, peak
+
+
+def all_gps(clips: Sequence[Clip]) -> List[GpsPoint]:
+    """The whole GPS track in this footage, one point per second, from whichever clips have one."""
+    if not clips:
+        return []
+    return gps_for_window(clips, min(c.start for c in clips), max(c.end for c in clips))
+
+
+def mark_saved(found: Sequence[Manoeuvre], clips: Sequence[Clip]) -> None:
+    events = [c for c in clips if c.kind == "event"]
+    for m in found:
+        c = next((c for c in events if c.start <= m.time <= c.end), None)
+        m.saved_by = c.path.name if c else ""
+
+
+
+# --------------------------------------------------------------------------- contact sheets (for finding a moment by eye)
+
+# A tiny 5x7 pixel font, so tiles can be labelled without ffmpeg's drawtext (often not built in).
+FONT_5X7 = {
+    " ": "00000000000000", "0": "0e11131519110e", "1": "040c040404040e", "2": "0e11010204081f",
+    "3": "1f02040201110e", "4": "02060a121f0202", "5": "1f101e0101110e", "6": "0608101e11110e",
+    "7": "1f010204080808", "8": "0e11110e11110e", "9": "0e11110f01020c", "A": "0e1111111f1111",
+    "B": "1e11111e11111e", "C": "0e11101010110e", "D": "1c12111111121c", "E": "1f10101e10101f",
+    "F": "1f10101e101010", "G": "0e11101711110f", "H": "1111111f111111", "I": "0e04040404040e",
+    "J": "0702020202120c", "K": "11121418141211", "L": "1010101010101f", "M": "111b1515111111",
+    "N": "11111915131111", "O": "0e11111111110e", "P": "1e11111e101010", "Q": "0e11111115120d",
+    "R": "1e11111e141211", "S": "0f10100e01011e", "T": "1f040404040404", "U": "1111111111110e",
+    "V": "11111111110a04", "W": "1111111515150a", "X": "11110a040a1111", "Y": "1111110a040404",
+    "Z": "1f01020408101f", ":": "000c0c000c0c00", "-": "0000001f000000", "/": "00010204081000",
+    ".": "00000000000c0c", ",": "000000000c0408", "(": "02040808080402", ")": "08040202020408",
+    "+": "0004041f040400", "#": "0a0a1f0a1f0a0a", ">": "08040201020408", "%": "18190204081303",
+    "?": "0e110102040004", "_": "0000000000001f", "°": "0c12120c000000",
+}
+FONT_5X7 = {k: [int(v[i:i + 2], 16) for i in range(0, 14, 2)] for k, v in FONT_5X7.items()}
+
+WHITE, AMBER, GREY, DARK = (240, 238, 232), (255, 179, 0), (150, 156, 162), (24, 26, 29)
+
+
+class Canvas:
+    """An RGB image in memory, written out as a JPEG by ffmpeg."""
+
+    def __init__(self, w: int, h: int, color=DARK):
+        self.w, self.h = w, h
+        self.px = bytearray(bytes(color) * (w * h))
+
+    def rect(self, x: int, y: int, w: int, h: int, color) -> None:
+        x0, x1 = max(0, x), min(self.w, x + w)
+        if x1 <= x0:
+            return
+        row = bytes(color) * (x1 - x0)
+        for yy in range(max(0, y), min(self.h, y + h)):
+            o = (yy * self.w + x0) * 3
+            self.px[o:o + len(row)] = row
+
+    def paste(self, x: int, y: int, w: int, h: int, rgb: bytes) -> None:
+        for yy in range(h):
+            o = ((y + yy) * self.w + x) * 3
+            self.px[o:o + w * 3] = rgb[yy * w * 3:(yy + 1) * w * 3]
+
+    def text(self, x: int, y: int, s: str, color, scale: int = 2) -> int:
+        """Draw text; returns the x after it."""
+        for ch in s.upper():
+            rows = FONT_5X7.get(ch, FONT_5X7["?"])
+            for r, bits in enumerate(rows):
+                for c in range(5):
+                    if bits & (0x10 >> c):
+                        self.rect(x + c * scale, y + r * scale, scale, scale, color)
+            x += 6 * scale
+        return x
+
+    def save_jpeg(self, path: Path) -> bool:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                            "-s", f"{self.w}x{self.h}", "-i", "-", "-frames:v", "1", "-q:v", "3", str(path)],
+                           input=bytes(self.px), capture_output=True)
+        return r.returncode == 0
+
+
+def text_width(s: str, scale: int) -> int:
+    return len(s) * 6 * scale - scale
+
+
+def grab_rgb(clip: Clip, offset: float, w: int, h: int) -> Optional[bytes]:
+    """One frame, scaled to fit w x h (letterboxed), as raw RGB."""
+    vf = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x181a1d"
+    for t in (offset, offset - 0.5, offset - 1.5):
+        if t < 0:
+            continue
+        r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.3f}",
+                            "-i", str(clip.path), "-an", "-frames:v", "1", "-vf", vf, "-pix_fmt", "rgb24",
+                            "-f", "rawvideo", "-"], capture_output=True)
+        if r.returncode == 0 and len(r.stdout) >= w * h * 3:
+            return r.stdout[:w * h * 3]
+    return None
+
+
+def nice_interval(total_seconds: float, per_sheet: int, max_sheets: int = 8) -> int:
+    """Seconds between frames so a stretch of footage fits on a handful of sheets."""
+    need = total_seconds / (per_sheet * max_sheets)
+    for step in (2, 5, 10, 15, 20, 30, 60, 90, 120, 180, 300, 600):
+        if step >= need:
+            return step
+    return 900
+
+
+@dataclass
+class Tile:
+    time: dt.datetime
+    clip: Clip
+    offset: float
+    speed: Optional[float] = None
+    rgb: Optional[bytes] = None
+
+
+def sample_tiles(clips: Sequence[Clip], cam: str, start: dt.datetime, end: dt.datetime, every: float) -> List[Tile]:
+    """One frame every `every` seconds of one camera's footage between start and end."""
+    tiles: List[Tile] = []
+    order = {"normal": 0, "event": 1, "parking": 2}
+    mine = sorted((c for c in clips if c.camera == cam and c.end > start and c.start < end),
+                  key=lambda c: (order.get(c.kind, 3), c.start))
+    t = start
+    while t <= end:
+        c = next((c for c in mine if c.start <= t and (t - c.start).total_seconds() < c.duration - 0.3), None)
+        if c:
+            tiles.append(Tile(t, c, (t - c.start).total_seconds()))
+            t += dt.timedelta(seconds=every)
+        else:
+            # Skip ahead to the next footage rather than stepping through a gap.
+            nxt = min((c.start for c in mine if c.start > t), default=None)
+            if nxt is None:
+                break
+            t = max(t + dt.timedelta(seconds=every), nxt) if (nxt - t).total_seconds() < every else nxt
+    return tiles
+
+
+def render_sheet(tiles: Sequence[Tile], cols: int, tw: int, th: int, header: str, path: Path) -> bool:
+    m, gap, head_h = 10, 6, 34
+    scale = 2 if tw >= 220 else 1
+    label_h = 7 * scale + 8
+    rows = (len(tiles) + cols - 1) // cols
+    W = 2 * m + cols * tw + (cols - 1) * gap
+    H = head_h + m + rows * (th + label_h) + (rows - 1) * gap + m
+    cv = Canvas(W, H)
+    cv.text(m, 10, header, WHITE, 2 if text_width(header, 2) <= W - 2 * m else 1)
+    for k, tile in enumerate(tiles):
+        x = m + (k % cols) * (tw + gap)
+        y = head_h + m + (k // cols) * (th + label_h + gap)
+        if tile.rgb:
+            cv.paste(x, y, tw, th, tile.rgb)
+        else:
+            cv.rect(x, y, tw, th, (40, 43, 48))
+            cv.text(x + 8, y + 8, "NO PICTURE", GREY, scale)
+        cv.rect(x, y + th, tw, label_h, (0, 0, 0))
+        after = cv.text(x + 4, y + th + 4, f"{tile.time:%H:%M:%S}", WHITE, scale)
+        if tile.speed is not None:
+            cv.text(after + 6 * scale, y + th + 4, f"{tile.speed:.0f} KM/H", AMBER, scale)
+        if tile.clip.kind == "event":
+            tag = "EMERGENCY"
+            cv.text(x + tw - text_width(tag, scale) - 4, y + th + 4, tag, (255, 90, 79), scale)
+    return cv.save_jpeg(path)
+
+
+
+# --------------------------------------------------------------------------- drive replay page
+
+LEAFLET_TAGS = (
+    '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" '
+    'integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">\n'
+    '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" '
+    'integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>')
+
+REPLAY_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="dashcam-toolkit">
+<title>__TITLE__</title>
+__LEAFLET__
+<style>
+:root { --bg:#141619; --panel:#1d2024; --line:#2c3036; --text:#ebe8e2; --muted:#9aa1a9; --amber:#ffb300;
+        --red:#ff5a4f; --blue:#5aa9ff; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+       font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+header { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 26px; padding:16px 22px 12px; }
+h1 { font-size:18px; margin:0; font-weight:650; letter-spacing:-.01em; }
+h2 { font-size:13px; margin:0 0 8px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+.stats { display:flex; flex-wrap:wrap; gap:4px 20px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.stats b { color:var(--text); font-weight:600; }
+main { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:14px; padding:0 22px 14px; }
+@media (max-width:900px) { main { grid-template-columns:1fr; } }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; position:relative; }
+video { display:block; width:100%; background:#000; aspect-ratio:4/3; }
+.bar { display:flex; align-items:center; gap:10px; padding:9px 12px; border-top:1px solid var(--line); flex-wrap:wrap; }
+.cams { display:flex; gap:4px; }
+.cams button, .moments button { font:inherit; color:var(--text); background:#2a2e34; border:1px solid var(--line);
+       border-radius:8px; padding:4px 11px; cursor:pointer; }
+.cams button[aria-pressed="true"] { background:var(--amber); color:#1a1a1a; border-color:var(--amber); font-weight:600; }
+.readout { margin-left:auto; display:flex; align-items:baseline; gap:16px; font-variant-numeric:tabular-nums; }
+.readout .speed { color:var(--amber); font-weight:700; font-size:20px; }
+.readout .muted { color:var(--muted); }
+.map-panel { min-height:380px; display:flex; flex-direction:column; }
+#map { flex:1; min-height:380px; background:#101214; }
+#map > svg.route { width:100%; height:100%; display:block; }
+.follow { position:absolute; right:10px; bottom:10px; z-index:1000; background:rgba(20,22,25,.85); padding:4px 9px;
+          border-radius:8px; font-size:12px; color:var(--text); display:flex; gap:6px; align-items:center; }
+.chart-panel { grid-column:1 / -1; padding:12px 14px 8px; }
+#chart { width:100%; height:180px; display:block; cursor:crosshair; user-select:none; }
+#chart text { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
+.moments { grid-column:1 / -1; padding:12px 14px; }
+.moments ul { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.moments button { width:100%; text-align:left; display:flex; gap:12px; align-items:baseline; background:transparent; }
+.moments button:hover { background:#262a30; }
+.dot { width:9px; height:9px; border-radius:50%; flex:none; align-self:center; }
+.when { font-variant-numeric:tabular-nums; color:var(--muted); }
+.saved { margin-left:auto; color:var(--muted); font-size:12px; }
+.msg { display:none; position:absolute; left:0; right:0; top:0; padding:14px 16px; background:rgba(20,22,25,.92);
+       border-bottom:1px solid var(--line); z-index:5; }
+.leaflet-container { background:#101214; font:inherit; }
+.leaflet-tooltip { font:12px/1.3 inherit; }
+footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="stats" id="stats"></div></header>
+<main>
+  <section class="panel">
+    <video id="video" controls playsinline preload="metadata"></video>
+    <div class="msg" id="msg"></div>
+    <div class="bar">
+      <div class="cams" id="cams"></div>
+      <div class="readout"><span id="clock">--:--:--</span><span class="speed" id="speed">-- km/h</span>
+        <span class="muted" id="heading"></span></div>
+    </div>
+  </section>
+  <section class="panel map-panel"><div id="map"></div>
+    <label class="follow"><input type="checkbox" id="follow" checked> Follow</label></section>
+  <section class="panel chart-panel"><h2>Speed</h2><svg id="chart" role="img" aria-label="Speed over time"></svg></section>
+  <section class="panel moments" id="moments"><h2>Moments</h2><ul id="list"></ul></section>
+</main>
+<footer id="foot"></footer>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+(function () {
+  "use strict";
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var P = D.points;                    // [seconds from start, lat, lon, km/h, heading]
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $("video");
+  var COLORS = { "hard braking": "#ff5a4f", "sharp acceleration": "#ffd166", "sharp turn": "#c77dff",
+                 "swerve": "#ff8fab", "emergency clip": "#5aa9ff" };
+  var NS = "http://www.w3.org/2000/svg";
+
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  var hms = D.t0.split(" ")[1].split(":").map(Number), base = hms[0] * 3600 + hms[1] * 60 + hms[2];
+  function clock(s) { var x = ((Math.floor(base + s) % 86400) + 86400) % 86400;
+    return pad(Math.floor(x / 3600)) + ":" + pad(Math.floor(x / 60) % 60) + ":" + pad(x % 60); }
+  function compass(h) { return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.floor(((h % 360) + 382.5) / 45) % 8]; }
+  function dur(s) { s = Math.round(s); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return h ? h + " h " + m + " min" : m ? m + " min" : s + " s"; }
+
+  $("title").textContent = D.title;
+  document.title = D.title;
+  $("stats").innerHTML = "<span><b>" + dur(D.duration) + "</b> long</span><span><b>" + D.distance_km.toFixed(1) +
+    " km</b></span><span>top speed <b>" + Math.round(D.max_speed) + " km/h</b></span><span><b>" +
+    D.events.length + "</b> moment" + (D.events.length === 1 ? "" : "s") + "</span>";
+  $("foot").innerHTML = "Made by dashcam-toolkit. Times are the dashcam clock. Click the map, the speed chart " +
+    "or a moment to jump the video there." + (D.tiles ? " Map data &copy; OpenStreetMap contributors." : "");
+
+  // ---------------------------------------------------------------- position at a time
+  function at(s) {
+    if (!P.length) return null;
+    if (s <= P[0][0]) return P[0];
+    if (s >= P[P.length - 1][0]) return P[P.length - 1];
+    var lo = 0, hi = P.length - 1;
+    while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (P[mid][0] <= s) lo = mid; else hi = mid; }
+    var a = P[lo], b = P[hi], gap = b[0] - a[0];
+    if (gap > 5) return a;
+    var f = (s - a[0]) / gap;
+    return [s, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f, f < 0.5 ? a[4] : b[4]];
+  }
+  function nearest(lat, lon) {
+    var best = 0, bd = Infinity, k = Math.cos(lat * Math.PI / 180);
+    for (var i = 0; i < P.length; i++) {
+      var dy = P[i][1] - lat, dx = (P[i][2] - lon) * k, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+  function segments() {           // the track, split where GPS is missing
+    var out = [[]];
+    for (var i = 0; i < P.length; i++) {
+      if (i && P[i][0] - P[i - 1][0] > 5) out.push([]);
+      out[out.length - 1].push(P[i]);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- video
+  var current = null, cam = D.videos.length ? D.videos[0].camera : null;
+  function toAbs(v, t) {
+    for (var i = 0; i < v.timeline.length; i++) {
+      var seg = v.timeline[i];
+      if (t < seg[0] + seg[2] + 0.05 || i === v.timeline.length - 1) return seg[1] + (t - seg[0]);
+    }
+    return 0;
+  }
+  function toOffset(v, s) {
+    for (var i = 0; i < v.timeline.length; i++) {
+      var seg = v.timeline[i];
+      if (s >= seg[1] - 0.05 && s <= seg[1] + seg[2]) return seg[0] + Math.max(0, s - seg[1]);
+    }
+    return null;
+  }
+  function videoFor(camera, s) {
+    var list = D.videos.filter(function (v) { return v.camera === camera; });
+    for (var i = 0; i < list.length; i++) if (toOffset(list[i], s) !== null) return list[i];
+    return null;
+  }
+  function now() { return current ? toAbs(current, video.currentTime) : (P.length ? P[0][0] : 0); }
+  function showMsg(text) { var m = $("msg"); m.textContent = text; m.style.display = text ? "block" : "none"; }
+  function load(v, offset, play) {
+    showMsg("");
+    function go() { video.currentTime = offset; if (play) video.play().catch(function () {}); update(); }
+    if (current !== v) {
+      current = v;
+      video.src = v.src;
+      video.addEventListener("loadedmetadata", go, { once: true });
+    } else go();
+    markCams();
+  }
+  function seek(s, play) {
+    var v = videoFor(cam, s);
+    if (!v) { update(s); showMsg("No " + cam + " video at " + clock(s) + "."); return; }
+    load(v, toOffset(v, s), play);
+    update(s);
+  }
+  video.addEventListener("ended", function () {
+    var s = now(), next = null;
+    D.videos.forEach(function (v) {
+      if (v.camera === cam && v !== current && v.timeline[0][1] >= s - 2 &&
+          (!next || v.timeline[0][1] < next.timeline[0][1])) next = v;
+    });
+    if (next) load(next, 0, true);
+  });
+  video.addEventListener("error", function () {
+    showMsg("This browser can't play " + (current ? current.name : "the video") + ". Dashcams often record " +
+      "in HEVC (H.265): open this page in Safari, or in Chrome or Edge on a computer that supports HEVC.");
+  });
+
+  var camNames = [];
+  D.videos.forEach(function (v) { if (camNames.indexOf(v.camera) < 0) camNames.push(v.camera); });
+  camNames.forEach(function (c) {
+    var b = document.createElement("button");
+    b.textContent = c.charAt(0).toUpperCase() + c.slice(1);
+    b.dataset.cam = c;
+    b.onclick = function () { var s = now(), playing = !video.paused; cam = c; seek(s, playing); };
+    $("cams").appendChild(b);
+  });
+  function markCams() {
+    Array.prototype.forEach.call($("cams").children, function (b) { b.setAttribute("aria-pressed", b.dataset.cam === cam); });
+  }
+  if (camNames.length < 2) $("cams").style.display = "none";
+
+  // ---------------------------------------------------------------- map
+  var map = null, marker = null, svgMarker = null, project = null;
+  if (window.L && D.tiles && P.length) {
+    map = L.map("map", { zoomControl: true, attributionControl: true });
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+    var latlngs = segments().map(function (seg) { return seg.map(function (p) { return [p[1], p[2]]; }); });
+    L.polyline(latlngs, { color: "#000", weight: 9, opacity: .35 }).addTo(map);
+    var line = L.polyline(latlngs, { color: "#ffb300", weight: 5, opacity: .95 }).addTo(map);
+    line.on("click", function (e) { seek(P[nearest(e.latlng.lat, e.latlng.lng)][0], !video.paused); });
+    map.fitBounds(line.getBounds(), { padding: [28, 28] });
+    D.events.forEach(function (ev) {
+      L.circleMarker([ev.lat, ev.lon], { radius: 7, color: "#141619", weight: 2, fillColor: COLORS[ev.kind] || "#fff",
+        fillOpacity: 1 }).bindTooltip(clock(ev.s) + " " + ev.label).on("click", function () { seek(ev.s - 5, true); }).addTo(map);
+    });
+    marker = L.circleMarker([P[0][1], P[0][2]], { radius: 8, color: "#fff", weight: 3, fillColor: "#ffb300",
+      fillOpacity: 1, interactive: false }).addTo(map);
+  } else if (P.length) {
+    // No internet (or tiles turned off): draw the route on its own.
+    var box = $("map"), W = 1000, H = 700;
+    var lats = P.map(function (p) { return p[1]; }), lons = P.map(function (p) { return p[2]; });
+    var la0 = Math.min.apply(null, lats), la1 = Math.max.apply(null, lats);
+    var lo0 = Math.min.apply(null, lons), lo1 = Math.max.apply(null, lons);
+    var k = Math.cos((la0 + la1) / 2 * Math.PI / 180);
+    var sc = Math.min((W - 80) / Math.max((lo1 - lo0) * k, 1e-6), (H - 80) / Math.max(la1 - la0, 1e-6));
+    var ox = (W - (lo1 - lo0) * k * sc) / 2, oy = (H - (la1 - la0) * sc) / 2;
+    project = function (lat, lon) { return [ox + (lon - lo0) * k * sc, H - oy - (lat - la0) * sc]; };
+    var svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "route");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    var d = segments().map(function (seg) {
+      return seg.map(function (p, i) { var q = project(p[1], p[2]); return (i ? "L" : "M") + q[0].toFixed(1) + " " + q[1].toFixed(1); }).join("");
+    }).join("");
+    svg.innerHTML = '<path d="' + d + '" fill="none" stroke="#000" stroke-opacity=".4" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + d + '" fill="none" stroke="#ffb300" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>';
+    D.events.forEach(function (ev) {
+      var q = project(ev.lat, ev.lon), c = document.createElementNS(NS, "circle");
+      c.setAttribute("cx", q[0]); c.setAttribute("cy", q[1]); c.setAttribute("r", 9);
+      c.setAttribute("fill", COLORS[ev.kind] || "#fff"); c.setAttribute("stroke", "#141619"); c.setAttribute("stroke-width", 3);
+      c.style.cursor = "pointer";
+      var t = document.createElementNS(NS, "title"); t.textContent = clock(ev.s) + " " + ev.label; c.appendChild(t);
+      c.addEventListener("click", function (e) { e.stopPropagation(); seek(ev.s - 5, true); });
+      svg.appendChild(c);
+    });
+    svgMarker = document.createElementNS(NS, "circle");
+    svgMarker.setAttribute("r", 11); svgMarker.setAttribute("fill", "#ffb300");
+    svgMarker.setAttribute("stroke", "#fff"); svgMarker.setAttribute("stroke-width", 4);
+    svg.appendChild(svgMarker);
+    var note = document.createElementNS(NS, "text");
+    note.setAttribute("x", 16); note.setAttribute("y", H - 16); note.setAttribute("fill", "#9aa1a9"); note.setAttribute("font-size", 20);
+    note.textContent = D.tiles ? "Map tiles couldn't load (offline?), so the route is drawn on its own." : "Route (map tiles turned off).";
+    svg.appendChild(note);
+    svg.addEventListener("click", function (e) {
+      var r = svg.getBoundingClientRect(), s = Math.min(r.width / W, r.height / H);
+      var x = (e.clientX - r.left - (r.width - W * s) / 2) / s, y = (e.clientY - r.top - (r.height - H * s) / 2) / s;
+      var lat = la0 + (H - oy - y) / sc, lon = lo0 + (x - ox) / (k * sc);
+      seek(P[nearest(lat, lon)][0], !video.paused);
+    });
+    box.appendChild(svg);
+    $("follow").parentNode.style.display = "none";
+  }
+
+  // ---------------------------------------------------------------- speed chart
+  var chart = $("chart"), CH = 180, padL = 44, padR = 12, padT = 10, padB = 24, cw = 800;
+  var tMin = P.length ? P[0][0] : 0, tMax = P.length ? P[P.length - 1][0] : 1;
+  var vMax = Math.max(20, Math.ceil(Math.max.apply(null, P.map(function (p) { return p[3]; }).concat([0])) / 20) * 20);
+  function cx(s) { return padL + (s - tMin) / Math.max(1, tMax - tMin) * (cw - padL - padR); }
+  function cy(v) { return padT + (1 - v / vMax) * (CH - padT - padB); }
+  var playhead, hover;
+  function drawChart() {
+    cw = Math.max(320, Math.round(chart.getBoundingClientRect().width) || 800);
+    chart.setAttribute("viewBox", "0 0 " + cw + " " + CH);
+    var h = "";
+    var step = vMax <= 60 ? 20 : vMax <= 140 ? 40 : 50;
+    for (var v = 0; v <= vMax; v += step)
+      h += '<line x1="' + padL + '" x2="' + (cw - padR) + '" y1="' + cy(v) + '" y2="' + cy(v) + '" stroke="#2c3036"/>' +
+           '<text x="' + (padL - 6) + '" y="' + (cy(v) + 4) + '" text-anchor="end">' + v + "</text>";
+    var span = tMax - tMin, steps = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200], ts = steps[steps.length - 1];
+    for (var i = 0; i < steps.length; i++) if (span / steps[i] <= Math.max(3, cw / 110)) { ts = steps[i]; break; }
+    for (var s = Math.ceil((base + tMin) / ts) * ts - base; s <= tMax; s += ts)
+      h += '<line x1="' + cx(s) + '" x2="' + cx(s) + '" y1="' + padT + '" y2="' + (CH - padB) + '" stroke="#24282d"/>' +
+           '<text x="' + cx(s) + '" y="' + (CH - 6) + '" text-anchor="middle">' + clock(s).slice(0, ts < 60 ? 8 : 5) + "</text>";
+    var line = "", area = "";
+    segments().forEach(function (seg) {
+      if (!seg.length) return;
+      var d = seg.map(function (p, j) { return (j ? "L" : "M") + cx(p[0]).toFixed(1) + " " + cy(p[3]).toFixed(1); }).join("");
+      line += d;
+      area += d + "L" + cx(seg[seg.length - 1][0]).toFixed(1) + " " + cy(0) + "L" + cx(seg[0][0]).toFixed(1) + " " + cy(0) + "Z";
+    });
+    h += '<path d="' + area + '" fill="#ffb300" fill-opacity=".12"/>' +
+         '<path d="' + line + '" fill="none" stroke="#ffb300" stroke-width="2" stroke-linejoin="round"/>';
+    D.events.forEach(function (ev, n) {
+      var x = cx(ev.s), c = COLORS[ev.kind] || "#fff";
+      h += '<g class="ev" data-n="' + n + '" style="cursor:pointer"><line x1="' + x + '" x2="' + x + '" y1="' + padT +
+           '" y2="' + (CH - padB) + '" stroke="' + c + '" stroke-width="2" stroke-dasharray="3 3"/>' +
+           '<circle cx="' + x + '" cy="' + (padT + 6) + '" r="6" fill="' + c + '"/><title>' + clock(ev.s) + " " +
+           ev.label.replace(/</g, "&lt;") + "</title></g>";
+    });
+    h += '<line id="hoverline" y1="' + padT + '" y2="' + (CH - padB) + '" stroke="#ebe8e2" stroke-opacity=".35" visibility="hidden"/>' +
+         '<text id="hovertext" y="' + (padT + 12) + '" visibility="hidden" style="fill:#ebe8e2"></text>' +
+         '<line id="playhead" y1="' + (padT - 4) + '" y2="' + (CH - padB) + '" stroke="#fff" stroke-width="2"/>';
+    chart.innerHTML = h;
+    playhead = $("playhead"); hover = [$("hoverline"), $("hovertext")];
+    Array.prototype.forEach.call(chart.querySelectorAll(".ev"), function (g) {
+      g.addEventListener("click", function (e) { e.stopPropagation(); seek(D.events[+g.dataset.n].s - 5, true); });
+    });
+    update();
+  }
+  function chartTime(e) {
+    var r = chart.getBoundingClientRect(), x = (e.clientX - r.left) * cw / r.width;
+    return Math.min(tMax, Math.max(tMin, tMin + (x - padL) / (cw - padL - padR) * (tMax - tMin)));
+  }
+  chart.addEventListener("click", function (e) { seek(chartTime(e), !video.paused); });
+  chart.addEventListener("mousemove", function (e) {
+    var s = chartTime(e), p = at(s), x = cx(s);
+    hover[0].setAttribute("x1", x); hover[0].setAttribute("x2", x); hover[0].setAttribute("visibility", "visible");
+    hover[1].textContent = clock(s) + (p ? "  " + Math.round(p[3]) + " km/h" : "");
+    hover[1].setAttribute("x", x + (x > cw - 150 ? -8 : 8)); hover[1].setAttribute("text-anchor", x > cw - 150 ? "end" : "start");
+    hover[1].setAttribute("visibility", "visible");
+  });
+  chart.addEventListener("mouseleave", function () { hover.forEach(function (n) { n.setAttribute("visibility", "hidden"); }); });
+  window.addEventListener("resize", drawChart);
+
+  // ---------------------------------------------------------------- moments list
+  if (!D.events.length) $("moments").innerHTML = "<h2>Moments</h2><p style='margin:0;color:var(--muted)'>No hard braking, " +
+    "sharp acceleration, sharp turns or emergency clips on this drive.</p>";
+  D.events.forEach(function (ev) {
+    var li = document.createElement("li"), b = document.createElement("button");
+    b.innerHTML = '<span class="dot" style="background:' + (COLORS[ev.kind] || "#fff") + '"></span><span class="when">' +
+      clock(ev.s) + "</span><span></span><span class=\"saved\"></span>";
+    b.children[2].textContent = ev.label;
+    b.children[3].textContent = ev.note || "";
+    b.onclick = function () { seek(ev.s - 5, true); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    li.appendChild(b); $("list").appendChild(li);
+  });
+
+  // ---------------------------------------------------------------- keep everything in step with the video
+  function update(sForce) {
+    var s = typeof sForce === "number" ? sForce : now(), p = at(s);
+    $("clock").textContent = clock(s);
+    $("speed").textContent = p ? Math.round(p[3]) + " km/h" : "-- km/h";
+    $("heading").textContent = p ? Math.round(p[4]) + "° " + compass(p[4]) : "";
+    if (p && marker) {
+      marker.setLatLng([p[1], p[2]]);
+      if ($("follow").checked && !map.getBounds().pad(-0.15).contains(marker.getLatLng())) map.panTo(marker.getLatLng());
+    }
+    if (p && svgMarker) { var q = project(p[1], p[2]); svgMarker.setAttribute("cx", q[0]); svgMarker.setAttribute("cy", q[1]); }
+    if (playhead) { var x = cx(Math.min(tMax, Math.max(tMin, s))); playhead.setAttribute("x1", x); playhead.setAttribute("x2", x); }
+  }
+  function loop() { update(); if (!video.paused && !video.ended) requestAnimationFrame(loop); }
+  video.addEventListener("play", function () { requestAnimationFrame(loop); });
+  video.addEventListener("seeked", function () { update(); });
+  video.addEventListener("timeupdate", function () { if (video.paused) update(); });
+
+  drawChart();
+  if (D.videos.length) load(D.videos[0], 0, false);
+  else showMsg("No video was found for this drive.");
+  markCams();
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def write_replay(path: Path, trip: Trip, points: Sequence[GpsPoint], videos: Sequence[Tuple[str, Path, Timeline]],
+                 manoeuvres: Sequence[Manoeuvre], emergencies: Sequence[Clip], tiles: bool) -> None:
+    from html import escape
+    from urllib.parse import quote
+    t0 = min([trip.start] + [p.time for p in points[:1]])
+
+    def rel(t: dt.datetime) -> float:
+        return round((t - t0).total_seconds(), 2)
+
+    def place(t: dt.datetime) -> Tuple[float, float]:
+        p = min(points, key=lambda p: abs((p.time - t).total_seconds()))
+        return p.lat, p.lon
+
+    events = []
+    for m in manoeuvres:
+        events.append({"s": rel(m.time), "kind": m.kind, "label": m.label, "lat": m.lat, "lon": m.lon,
+                       "note": f"saved by the camera ({m.saved_by})" if m.saved_by else "not saved by the camera"})
+    for c in emergencies:
+        lat, lon = place(c.trigger)
+        events.append({"s": rel(c.trigger), "kind": "emergency clip", "label": "Emergency clip (the camera's G-sensor "
+                       "or button)", "lat": lat, "lon": lon, "note": c.path.name})
+    events.sort(key=lambda e: e["s"])
+    title = f"Drive {trip.start:%d %b %Y, %H:%M}-{trip.end:%H:%M}"
+    data = {
+        "title": title,
+        "t0": t0.isoformat(sep=" ", timespec="seconds"),
+        "duration": round(trip.duration, 1),
+        "distance_km": round(track_distance_km(points), 2),
+        "max_speed": max((p.speed_kmh for p in points), default=0),
+        "tiles": tiles,
+        "points": [[rel(p.time), round(p.lat, 6), round(p.lon, 6), p.speed_kmh, p.heading] for p in points],
+        "videos": [{"camera": cam, "name": f.name, "src": quote(f.name),
+                    "timeline": [[round(off, 3), rel(start), round(d, 3)] for off, start, d in tl]}
+                   for cam, f, tl in videos],
+        "events": events,
+    }
+    blob = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
+    html = (REPLAY_HTML.replace("__TITLE__", escape(title)).replace("__LEAFLET__", LEAFLET_TAGS if tiles else "")
+            .replace("__DATA__", blob))
+    path.write_text(html, encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- commands
@@ -895,7 +1753,7 @@ def cmd_scan(args) -> int:
     info("")
     info(f"GPS data:   {'yes, ' + ' and '.join(gps_cams) + ' camera' if gps_cams else 'none found in the files'}")
     info(f"Audio:      {'yes' if any(c.audio for c in clips) else 'no'}")
-    info(f"Video:      " + ", ".join(sorted({f'{c.camera} {c.vcodec} {c.resolution} {c.fps:g} fps' for c in clips})))
+    info("Video:      " + ", ".join(sorted({f'{c.camera} {c.vcodec} {c.resolution} {c.fps:g} fps' for c in clips})))
     sources = sorted({c.time_source for c in clips})
     info(f"Times from: {', '.join(sources)}")
     if "file modified time" in sources:
@@ -988,7 +1846,7 @@ def cmd_import(args) -> int:
          + (f" {moved} removed from the source after verifying." if args.move else ""))
     if broken:
         info(f"Note: {len(broken)} unreadable file(s) were copied as-is; they may be damaged.")
-    info(f"Each day's folder has a SHA256SUMS file. Check it any time with:  cd <day folder> && shasum -a 256 -c SHA256SUMS")
+    info("Each day's folder has a SHA256SUMS file. Check it any time with:  cd <day folder> && shasum -a 256 -c SHA256SUMS")
     return 1 if failed else 0
 
 
@@ -1014,30 +1872,9 @@ def cmd_trips(args) -> int:
     info(f"\nWriting to {out_dir}")
     failures = 0
     for t in trips:
+        trip_points = None if args.no_telemetry else trip_gps(t)
         for cam in (cams or t.cameras):
-            cclips = t.camera_clips(cam)
-            if not cclips:
-                continue
-            runs = compatible_runs(cclips, with_audio=not args.mute)
-            for k, run in enumerate(runs):
-                rs, re_ = run[0].start, run[-1].end
-                suffix = f"_part{k + 1}" if len(runs) > 1 else ""
-                name = f"{rs:%Y-%m-%d_%H-%M}_to_{re_:%H-%M}_{cam}{suffix}{cclips[0].path.suffix.lower()}"
-                out = out_dir / name
-                if out.exists():
-                    info(f"  skip  {name} (already exists)")
-                    continue
-                expected = sum(c.duration for c in run)
-                info(f"  joining {len(run)} clip(s) -> {name} ...")
-                if concat_files([c.path for c in run], run[0], out, args.mute, expected):
-                    ts = run[-1].end.timestamp()
-                    os.utime(out, (ts, ts))
-                    info(f"  DONE  {name}  ({human_dur(expected)}, {human_size(out.stat().st_size)})")
-                else:
-                    failures += 1
-                    info(f"  FAIL  {name}")
-            if len(runs) > 1:
-                info(f"  note: {cam} camera changed format during drive {t.index}, so it was saved in {len(runs)} parts")
+            failures += join_drive(t, cam, out_dir, args.mute, trip_points)[1]
         if not args.no_gpx:
             pts = trip_gps(t)
             if pts:
@@ -1045,9 +1882,49 @@ def cmd_trips(args) -> int:
                 if not gpx.exists():
                     write_gpx(pts, gpx, f"Drive {t.label()}")
                     info(f"  GPS   {gpx.name}  ({track_distance_km(pts):.1f} km, {len(pts)} points)")
-    if not args.no_gpx:
-        info("\nJoined videos don't keep the camera's hidden GPS track, so each drive's route is saved as a .gpx file.")
+    has_gps = any(trip_gps(t) for t in trips)
+    if has_gps and not args.no_telemetry:
+        info("\nSpeed and position are in each video as a subtitle track: turn on subtitles in your player to see them.")
+    if has_gps and not args.no_gpx:
+        info("Each drive's route is also saved as a .gpx file (for maps, Google Earth, Strava and similar).")
     return 1 if failures else 0
+
+
+def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
+               points: Optional[Sequence[GpsPoint]]) -> Tuple[List[Tuple[Path, Timeline]], int]:
+    """Join one camera's clips of a drive losslessly: one file, or one per part where the format changes.
+    Files that already exist are kept. `points`: GPS track to add as a telemetry subtitle track.
+    Returns ([(video, timeline)], number of failures)."""
+    cclips = t.camera_clips(cam)
+    made: List[Tuple[Path, Timeline]] = []
+    failures = 0
+    if not cclips:
+        return made, 0
+    runs = compatible_runs(cclips, with_audio=not mute)
+    for k, run in enumerate(runs):
+        rs, re_ = run[0].start, run[-1].end
+        suffix = f"_part{k + 1}" if len(runs) > 1 else ""
+        name = f"{rs:%Y-%m-%d_%H-%M}_to_{re_:%H-%M}_{cam}{suffix}{cclips[0].path.suffix.lower()}"
+        out = out_dir / name
+        timeline = run_timeline(run)
+        if out.exists():
+            info(f"  skip  {name} (already exists)")
+            made.append((out, timeline))
+            continue
+        expected = sum(c.duration for c in run)
+        info(f"  joining {len(run)} clip(s) -> {name} ...")
+        srt = telemetry_srt(timeline, points) if points else ""
+        if concat_files([c.path for c in run], run[0], out, mute, expected, srt=srt or None):
+            ts = run[-1].end.timestamp()
+            os.utime(out, (ts, ts))
+            info(f"  DONE  {name}  ({human_dur(expected)}, {human_size(out.stat().st_size)})")
+            made.append((out, timeline))
+        else:
+            failures += 1
+            info(f"  FAIL  {name}")
+    if len(runs) > 1:
+        info(f"  note: {cam} camera changed format during drive {t.index}, so it was saved in {len(runs)} parts")
+    return made, failures
 
 
 def cmd_moment(args) -> int:
@@ -1071,10 +1948,14 @@ def cmd_moment(args) -> int:
             info(f"  {cam}: no footage at this time")
             continue
         out = out_dir / f"{file_stamp(when)}_{cam}{cclips[0].path.suffix.lower()}"
-        ok, covered, used = extract_window(cclips, ws, we, out, args.mute)
+        ok, covered, used, timeline = extract_window(cclips, ws, we, out, args.mute)
         if ok:
             made += 1
             info(f"  {cam}: {out.name}  ({human_dur(covered)} from {', '.join(c.path.name for c in used)})")
+            if not args.no_telemetry:
+                tele = gps_for_window(clips, timeline[0][1], timeline[-1][1] + dt.timedelta(seconds=timeline[-1][2]))
+                if tele and add_telemetry(out, used[0], telemetry_srt(timeline, tele)):
+                    info("         telemetry: speed and position added as a subtitle track")
             if covered < (we - ws).total_seconds() - 2:
                 info(f"         note: only {human_dur(covered)} of the {human_dur((we - ws).total_seconds())} asked for was recorded")
             if not args.no_snapshot:
@@ -1172,7 +2053,7 @@ def cmd_pack(args) -> int:
         if not cclips:
             continue
         out = folder / f"clip_{cam}{cclips[0].path.suffix.lower()}"
-        ok, covered, used = extract_window(cclips, ws, we, out, mute=False)
+        ok, covered, used, _ = extract_window(cclips, ws, we, out, mute=False)
         if ok:
             rows.append((out.name, cam, covered, used))
             info(f"  clip      {out.name}  ({human_dur(covered)})")
@@ -1404,6 +2285,196 @@ def cmd_log(args) -> int:
     return 0
 
 
+def cmd_nearmiss(args) -> int:
+    require_ffmpeg()
+    paths = [Path(p).expanduser() for p in args.paths]
+    clips, _ = scan(paths, quiet=args.json)
+    if not clips:
+        die("no readable dashcam videos found")
+    points = all_gps(clips)
+    if not points:
+        info("No GPS track found in this footage. Finding near misses needs a camera that records GPS into its "
+             "videos (70mai cameras are supported; for others, see references/formats.md).")
+        return 1
+    found, peak = find_manoeuvres(points, args.brake_g, args.accel_g, args.turn_g)
+    mark_saved(found, clips)
+    if args.json:
+        print(json.dumps({"thresholds_g": {"braking": args.brake_g, "acceleration": args.accel_g, "turning": args.turn_g},
+                          "strongest_g": {k: round(v, 3) for k, (v, _) in peak.items()},
+                          "moments": [m.to_dict() for m in found]}, indent=2))
+        return 0
+    span = sum((r[-1].time - r[0].time).total_seconds() for r in _gps_runs(points))
+    info(f"Checked {human_dur(span)} of GPS track ({track_distance_km(points):.1f} km) for hard braking "
+         f"(>= {args.brake_g:.2f} g), sharp acceleration (>= {args.accel_g:.2f} g) and sharp turns or swerves "
+         f"(>= {args.turn_g:.2f} g).")
+    if found:
+        info(f"\n{len(found)} moment(s), strongest first:")
+        for k, m in enumerate(found, 1):
+            saved = f"saved by the camera ({m.saved_by})" if m.saved_by else "NOT saved by the camera"
+            info(f"  {k:>3}  {fmt_time(m.time)}  {m.label}")
+            info(f"       {saved}; at {m.lat:.5f},{m.lon:.5f}  {maps_link(m.lat, m.lon)}")
+    else:
+        info("\nNothing that strong was found.")
+    names = {"braking": "braking", "acceleration": "acceleration", "turning": "turning"}
+    info("Strongest of each: " + ", ".join(f"{names[k]} {v:.2f} g" + (f" ({t:%H:%M:%S})" if t else "")
+                                          for k, (v, t) in peak.items()) +
+         ("" if found else ". Lower --brake-g, --accel-g or --turn-g to see milder moments."))
+    info("Forces come from the GPS speed and heading (once a second) averaged over 2 seconds, so a short jolt "
+         "reads lower than the camera's G-sensor would show.")
+    if not found or not (args.clips or args.reel):
+        if found:
+            info("\nUse --clips to cut each moment out (lossless), or --reel to also join them into one video.")
+        return 0
+
+    out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "near-misses"))
+    cams = sorted({c.camera for c in clips}, key=lambda k: CAMERA_ORDER.get(k, 9))
+    if args.camera != "all":
+        cams = [args.camera]
+    info(f"\nCutting {args.before:g} s before to {args.after:g} s after each moment into {out_dir}")
+    reel: Dict[str, List[Tuple[Path, Timeline, Clip, Manoeuvre]]] = {}
+    failed = 0
+    for m in sorted(found, key=lambda m: m.time):
+        ws, we = m.time - dt.timedelta(seconds=args.before), m.time + dt.timedelta(seconds=args.after)
+        note = [(m.start - dt.timedelta(seconds=1), m.end + dt.timedelta(seconds=1), m.label)]
+        for cam in cams:
+            cclips = clips_at(clips, cam, ws, we)
+            if not cclips:
+                continue
+            out = out_dir / f"{file_stamp(m.time)}_{m.slug}_{cam}{cclips[0].path.suffix.lower()}"
+            ok, covered, used, timeline = extract_window(cclips, ws, we, out, mute=args.mute)
+            if not ok:
+                failed += 1
+                info(f"  FAIL  {out.name}")
+                continue
+            add_telemetry(out, used[0], telemetry_srt(timeline, points, note))
+            reel.setdefault(cam, []).append((out, timeline, used[0], m))
+            info(f"  {out.name}  ({human_dur(covered)})")
+    if args.reel:
+        for cam, items in reel.items():
+            first, last = items[0][3].time, items[-1][3].time
+            name = f"near-misses_{first:%Y-%m-%d}" + (f"_to_{last:%Y-%m-%d}" if last.date() != first.date() else "")
+            out = out_dir / f"{name}_{cam}{items[0][0].suffix}"
+            timeline: Timeline = []
+            notes = []
+            offset = 0.0
+            for f, tl, _, m in items:
+                timeline += [(offset + off, start, d) for off, start, d in tl]
+                offset += media_duration(f)
+                notes.append((m.start - dt.timedelta(seconds=1), m.end + dt.timedelta(seconds=1), m.label))
+            srt = telemetry_srt(timeline, points, notes)
+            if concat_files([f for f, _, _, _ in items], items[0][2], out, args.mute, offset, srt=srt):
+                info(f"  reel  {out.name}  ({len(items)} moments, {human_dur(offset)})")
+            else:
+                failed += 1
+                info(f"  FAIL  {out.name} (the clips couldn't be joined; they're still saved one by one)")
+    info("Each clip has the speed, position and what happened as a subtitle track.")
+    return 1 if failed else 0
+
+
+def cmd_sheet(args) -> int:
+    require_ffmpeg()
+    paths = [Path(p).expanduser() for p in args.paths]
+    clips, _ = scan(paths, quiet=args.json)
+    if not clips:
+        die("no readable dashcam videos found")
+    cams = sorted({c.camera for c in clips}, key=lambda k: CAMERA_ORDER.get(k, 9))
+    cam = args.camera if args.camera != "auto" else cams[0]
+    mine = [c for c in clips if c.camera == cam]
+    if not mine:
+        die(f"no {cam} camera footage here (cameras found: {', '.join(cams)})")
+    start = parse_when(args.start, clips) if args.start else min(c.start for c in mine)
+    end = parse_when(args.end, clips) if args.end else max(c.end for c in mine)
+    if end <= start:
+        die("--to must be after --from")
+    # One set of sheets per drive, so a sheet never mixes two drives.
+    drives = [t for t in group_trips(mine, args.gap, ("normal", "event", "parking")) if t.end > start and t.start < end]
+    if not drives:
+        die("no footage in that time range")
+    per_sheet = args.cols * args.rows
+    covered = sum((min(t.end, end) - max(t.start, start)).total_seconds() for t in drives)
+    every = args.every or nice_interval(covered, per_sheet)
+    ref = mine[0].video or {}
+    vw, vh = int(ref.get("width") or 4), int(ref.get("height") or 3)
+    tw = max(120, args.tile_width // 2 * 2)
+    th = max(68, int(round(tw * vh / vw / 2)) * 2)
+    out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "sheets"))
+    gps = all_gps(clips)
+    by_sec = {p.time.replace(microsecond=0): p for p in gps}
+    sheets = []
+    for t in drives:
+        ws, we = max(t.start, start), min(t.end, end)
+        tiles = sample_tiles(mine, cam, ws, we, every)
+        if not tiles:
+            continue
+        for tile in tiles:
+            p = by_sec.get(tile.time.replace(microsecond=0)) or by_sec.get((tile.time - dt.timedelta(seconds=1)).replace(microsecond=0))
+            tile.speed = p.speed_kmh if p else None
+        if not args.json:
+            info(f"{cam} camera, {fmt_time(ws)} to {we:%H:%M:%S}: {len(tiles)} frames, one every {every:g} s ...")
+        with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 4)) as pool:
+            rgbs = list(pool.map(lambda tl: grab_rgb(tl.clip, tl.offset, tw, th), tiles))
+        for tile, rgb in zip(tiles, rgbs):
+            tile.rgb = rgb
+        chunks = [tiles[i:i + per_sheet] for i in range(0, len(tiles), per_sheet)]
+        for k, chunk in enumerate(chunks, 1):
+            name = f"{chunk[0].time:%Y-%m-%d_%H-%M-%S}_to_{chunk[-1].time:%H-%M-%S}_{cam}_every{every:g}s.jpg"
+            header = (f"{chunk[0].time:%Y-%m-%d}  {cam}  {chunk[0].time:%H:%M:%S}-{chunk[-1].time:%H:%M:%S}  "
+                      f"every {every:g} s  sheet {k}/{len(chunks)}")
+            path = out_dir / name
+            if not render_sheet(chunk, args.cols, tw, th, header, path):
+                die(f"couldn't write {path}")
+            sheets.append({"sheet": str(path), "camera": cam, "from": chunk[0].time.isoformat(sep=" "),
+                           "to": chunk[-1].time.isoformat(sep=" "), "every_seconds": every,
+                           "frames": [{"time": tl.time.isoformat(sep=" "), "speed_kmh": tl.speed,
+                                       "clip": tl.clip.path.name, "offset_s": round(tl.offset, 1)} for tl in chunk]})
+            if not args.json:
+                info(f"  {path}")
+    if args.json:
+        print(json.dumps(sheets, indent=2))
+        return 0
+    info(f"\n{len(sheets)} sheet(s). Each picture is labelled with the dashcam time"
+         + (" and GPS speed." if gps else "."))
+    info("To look closer, run again with --from/--to around a time and a smaller --every (e.g. 1); "
+         "then cut the moment with: dashcam.py moment PATH --at \"YYYY-MM-DD HH:MM:SS\"")
+    return 0
+
+
+def cmd_replay(args) -> int:
+    require_ffmpeg()
+    paths = [Path(p).expanduser() for p in args.paths]
+    clips, _ = scan(paths)
+    trips = group_trips(clips, args.gap, ("normal",))
+    if args.drive:
+        trips = [t for t in trips if t.index in args.drive]
+    with_gps = [(t, trip_gps(t)) for t in trips]
+    with_gps = [(t, pts) for t, pts in with_gps if pts]
+    if not with_gps:
+        info("No drives with a GPS track found. The replay page needs normal recordings from a camera that saves "
+             "GPS in its videos (70mai is supported).")
+        return 1
+    out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "trips"))
+    cams = None if args.camera == "all" else [args.camera]
+    failures = 0
+    for t, pts in with_gps:
+        info(f"Drive {t.index}: {t.label()} ({human_dur(t.duration)})")
+        videos = []
+        for cam in (cams or t.cameras):
+            made, f = join_drive(t, cam, out_dir, False, pts)
+            failures += f
+            videos += [(cam, path, tl) for path, tl in made]
+        found, _ = find_manoeuvres(pts)
+        mark_saved(found, clips)
+        groups = [g for g in group_events(clips) if t.start <= g[0].trigger <= t.end]
+        page = out_dir / f"{t.start:%Y-%m-%d_%H-%M}_to_{t.end:%H-%M}_replay.html"
+        write_replay(page, t, pts, videos, found, [g[0] for g in groups], tiles=not args.no_map)
+        info(f"  page  {page}")
+        info(f"        {len(pts)} GPS points, {len(found)} near-miss moment(s), {len(groups)} emergency clip(s)")
+    info("\nOpen the .html file in a browser (Safari plays HEVC dashcam video best). Keep it in the same folder as "
+         "the videos. " + ("The map uses OpenStreetMap tiles, so it needs the internet; without it the route is drawn "
+                           "on its own." if not args.no_map else "Map tiles are off: the route is drawn on its own."))
+    return 1 if failures else 0
+
+
 # --------------------------------------------------------------------------- CLI
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1439,6 +2510,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--list", action="store_true", help="only list the drives, don't join anything")
     sp.add_argument("--all-kinds", action="store_true", help="include emergency and parking clips")
     sp.add_argument("--no-gpx", action="store_true", help="don't save the route as a .gpx file")
+    sp.add_argument("--no-telemetry", action="store_true", help="don't add speed and position as a subtitle track")
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/trips next to the footage)")
     sp.set_defaults(func=cmd_trips)
 
@@ -1450,6 +2522,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--camera", default="all", choices=["all", "front", "rear", "interior", "unknown"])
     sp.add_argument("--mute", action="store_true", help="leave out the audio")
     sp.add_argument("--no-snapshot", action="store_true", help="don't save a still image of the moment")
+    sp.add_argument("--no-telemetry", action="store_true", help="don't add speed and position as a subtitle track")
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/moments next to the footage)")
     sp.set_defaults(func=cmd_moment)
 
@@ -1486,6 +2559,46 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--csv", help=f"where to save the CSV (default: {OUTPUT_DIR_NAME}/logs/drive-log.csv)")
     sp.add_argument("--json", action="store_true", help="print JSON instead of a table (no CSV written)")
     sp.set_defaults(func=cmd_log)
+
+    sp = sub.add_parser("nearmiss", help="find hard braking, sharp acceleration, sharp turns and swerves (from GPS)")
+    paths_arg(sp)
+    sp.add_argument("--brake-g", type=float, default=0.3, help="braking at least this hard, in g (default 0.3)")
+    sp.add_argument("--accel-g", type=float, default=0.3, help="acceleration at least this hard, in g (default 0.3)")
+    sp.add_argument("--turn-g", type=float, default=0.4, help="turns or swerves at least this sharp, in g (default 0.4)")
+    sp.add_argument("--clips", action="store_true", help="cut each moment out (lossless, all cameras)")
+    sp.add_argument("--reel", action="store_true", help="cut each moment out and join them into one video per camera")
+    sp.add_argument("--before", type=float, default=10, help="seconds before each moment (default 10)")
+    sp.add_argument("--after", type=float, default=10, help="seconds after each moment (default 10)")
+    sp.add_argument("--camera", default="all", choices=["all", "front", "rear", "interior", "unknown"])
+    sp.add_argument("--mute", action="store_true", help="leave out the audio")
+    sp.add_argument("--json", action="store_true", help="print the moments as JSON")
+    sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/near-misses)")
+    sp.set_defaults(func=cmd_nearmiss)
+
+    sp = sub.add_parser("sheet", help="contact sheets: a grid of frames labelled with time and speed")
+    paths_arg(sp)
+    sp.add_argument("--from", dest="start", help='start time, e.g. "2026-11-19 16:58" (default: start of the footage)')
+    sp.add_argument("--to", dest="end", help="end time (default: end of the footage)")
+    sp.add_argument("--every", type=float, help="seconds between frames (default: chosen so each drive fits on a few sheets)")
+    sp.add_argument("--camera", default="auto", choices=["auto", "front", "rear", "interior", "unknown"],
+                    help="which camera (default: front, or the only one)")
+    sp.add_argument("--cols", type=int, default=4, help="frames across (default 4)")
+    sp.add_argument("--rows", type=int, default=4, help="frames down (default 4)")
+    sp.add_argument("--tile-width", type=int, default=384, help="width of each frame in pixels (default 384)")
+    sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
+    sp.add_argument("--json", action="store_true", help="print the sheets and their frame times as JSON")
+    sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/sheets)")
+    sp.set_defaults(func=cmd_sheet)
+
+    sp = sub.add_parser("replay", help="a page per drive: the video, a moving map and a speed chart, in sync")
+    paths_arg(sp)
+    sp.add_argument("--drive", type=int, nargs="+", help="only these drives (numbers from: trips --list)")
+    sp.add_argument("--camera", default="all", choices=["all", "front", "rear", "interior", "unknown"])
+    sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
+    sp.add_argument("--no-map", action="store_true",
+                    help="don't load OpenStreetMap tiles (works offline; the route is drawn on its own)")
+    sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/trips, next to the joined videos)")
+    sp.set_defaults(func=cmd_replay)
     return p
 
 

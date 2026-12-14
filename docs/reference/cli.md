@@ -48,10 +48,10 @@ Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and park
 ## trips
 
 ```text
-trips PATHS [--gap MIN] [--camera CAM] [--mute] [--list] [--all-kinds] [--no-gpx] [--out DIR]
+trips PATHS [--gap MIN] [--camera CAM] [--mute] [--list] [--all-kinds] [--no-gpx] [--no-telemetry] [--out DIR]
 ```
 
-Join each drive into one video per camera, losslessly, and save its route as GPX. [Guide](../guides/trips.md)
+Join each drive into one video per camera, losslessly, with the speed and position as a subtitle track, and save its route as GPX. [Guide](../guides/trips.md)
 
 | Option | |
 |---|---|
@@ -61,12 +61,13 @@ Join each drive into one video per camera, losslessly, and save its route as GPX
 | `--list` | Only list the drives. |
 | `--all-kinds` | Include emergency and parking clips. |
 | `--no-gpx` | Don't save the route. |
+| `--no-telemetry` | Don't add the subtitle track. |
 | `--out DIR` | Default `dashcam-output/trips`. |
 
 ## moment
 
 ```text
-moment PATHS --at TIME [--before SEC] [--after SEC] [--camera CAM] [--mute] [--no-snapshot] [--out DIR]
+moment PATHS --at TIME [--before SEC] [--after SEC] [--camera CAM] [--mute] [--no-snapshot] [--no-telemetry] [--out DIR]
 ```
 
 Cut the footage around a moment from every camera, losslessly, with a still frame and the GPS reading at that moment. [Guide](../guides/moment.md)
@@ -78,6 +79,7 @@ Cut the footage around a moment from every camera, losslessly, with a still fram
 | `--camera` | Only this camera. |
 | `--mute` | Leave out the audio. |
 | `--no-snapshot` | Don't save a still. |
+| `--no-telemetry` | Don't add the speed and position subtitle track. |
 | `--out DIR` | Default `dashcam-output/moments`. |
 
 ## events
@@ -138,3 +140,61 @@ One row per drive: times, length, cameras, clips, size, distance, max and averag
 | `--csv FILE` | Default `dashcam-output/logs/drive-log.csv`. |
 | `--json` | Print JSON; no CSV. |
 | `--gap MIN` | Default 5. |
+
+## nearmiss
+
+```text
+nearmiss PATHS [--brake-g G] [--accel-g G] [--turn-g G] [--clips | --reel] [--before SEC] [--after SEC]
+               [--camera CAM] [--mute] [--json] [--out DIR]
+```
+
+Find hard braking, sharp acceleration, sharp turns and swerves in the GPS track, strongest first, and whether the camera saved each one. [Guide](../guides/near-misses.md)
+
+| Option | |
+|---|---|
+| `--brake-g G` | Braking threshold in g. Default 0.3. |
+| `--accel-g G` | Acceleration threshold in g. Default 0.3. |
+| `--turn-g G` | Sideways force for turns and swerves. Default 0.4. |
+| `--clips` | Cut each moment out, from every camera. |
+| `--reel` | As `--clips`, and join them into one video per camera. |
+| `--before SEC` / `--after SEC` | Default 10 each. |
+| `--camera` | Only this camera. |
+| `--mute` | Leave out the audio. |
+| `--json` | Print `{"thresholds_g", "strongest_g", "moments"}`. Each moment has `kind`, `time`, `g`, `start`, `end`, `speed_from_kmh`, `speed_to_kmh`, `direction`, `lat`, `lon`, `saved_by_camera` and `description`. |
+| `--out DIR` | Default `dashcam-output/near-misses`. |
+
+## sheet
+
+```text
+sheet PATHS [--from TIME] [--to TIME] [--every SEC] [--camera CAM] [--cols N] [--rows N]
+            [--tile-width PX] [--gap MIN] [--json] [--out DIR]
+```
+
+Contact sheets: JPEG grids of frames, each labelled with the dashcam time and GPS speed, for finding a moment by eye. [Guide](../guides/find-by-looking.md)
+
+| Option | |
+|---|---|
+| `--from TIME` / `--to TIME` | Only this stretch. |
+| `--every SEC` | Seconds between frames. Default: chosen to fit each drive on about 8 sheets. |
+| `--camera` | `auto` (default: front, or the only camera), `front`, `rear`, `interior` or `unknown`. |
+| `--cols N` / `--rows N` | Default 4 × 4. |
+| `--tile-width PX` | Default 384. |
+| `--gap MIN` | Default 5. |
+| `--json` | Print the sheets with every frame's `time`, `speed_kmh`, `clip` and `offset_s`. |
+| `--out DIR` | Default `dashcam-output/sheets`. |
+
+## replay
+
+```text
+replay PATHS [--drive N ...] [--camera CAM] [--no-map] [--gap MIN] [--out DIR]
+```
+
+A web page per drive with the video, a map and a speed chart in sync, next to the joined videos. Joins drives that haven't been joined yet. [Guide](../guides/replay.md)
+
+| Option | |
+|---|---|
+| `--drive N ...` | Only these drives (numbers from `trips --list`). |
+| `--camera` | Only this camera. Default all. |
+| `--no-map` | Don't load OpenStreetMap; draw the route on its own. |
+| `--gap MIN` | Default 5. |
+| `--out DIR` | Default `dashcam-output/trips`. |

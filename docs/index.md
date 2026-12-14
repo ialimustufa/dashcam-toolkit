@@ -10,7 +10,7 @@ hide:
 
 # Your dashcam footage, <span>finally useful.</span>
 
-Whole drives instead of 3-minute pieces, the exact moment something happened, an evidence pack for your insurer, your route and speed, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
+Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, evidence packs for your insurer, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
 
 [Get started](getting-started/install.md){ .md-button .md-button--primary }
 [See the guides](guides/trips.md){ .md-button }
@@ -23,6 +23,36 @@ Whole drives instead of 3-minute pieces, the exact moment something happened, an
   <li><strong>17 AI agents</strong>: Claude Code, Codex, Cursor and more</li>
   <li><strong>One file</strong>: Python + ffmpeg</li>
 </ul>
+
+</div>
+
+## It finds things for you
+
+<div class="grid cards" markdown>
+
+-   :material-image-search-outline:{ .lg .middle } **Find it by looking**
+
+    ---
+
+    "When did the white bus cut me off?" Your agent looks through contact sheets of the footage, labelled with time and speed, zooms in to the second and cuts the clip.
+
+    [:octicons-arrow-right-24: Find a moment by looking](guides/find-by-looking.md)
+
+-   :material-car-brake-alert:{ .lg .middle } **Near misses**
+
+    ---
+
+    Hard braking, sharp turns and swerves, found in the GPS track and ranked, with the ones your G-sensor didn't save marked. Cut them into a reel.
+
+    [:octicons-arrow-right-24: Near misses](guides/near-misses.md)
+
+-   :material-map-clock-outline:{ .lg .middle } **Replay on a map**
+
+    ---
+
+    A page per drive: the video, a dot moving along your route, and a speed chart, in sync. Click the map or the chart to jump the video there.
+
+    [:octicons-arrow-right-24: Replay a drive](guides/replay.md)
 
 </div>
 
@@ -42,7 +72,7 @@ Whole drives instead of 3-minute pieces, the exact moment something happened, an
 
     ---
 
-    Joins the camera's 1- or 3-minute clips into one video per drive and camera, in seconds, without re-encoding. Saves the route as GPX.
+    Joins the camera's 1- or 3-minute clips into one video per drive and camera, in seconds, without re-encoding, with your speed and position as subtitles.
 
     [:octicons-arrow-right-24: Watch whole drives](guides/trips.md)
 
@@ -123,7 +153,9 @@ python3 scripts/dashcam.py moment ~/Desktop/dash-cam --at "2026-11-19 16:57:05"
 
 **It doesn't re-encode.** Joining and cutting copy the camera's compressed video as it is, so the picture is identical, down to the bit, and a 9-minute drive is joined in about 2 seconds. The tests prove it by comparing video packet checksums.
 
-**It reads what the maker's app reads.** Many dashcams hide a GPS track inside each file. dashcam-toolkit decodes it, so you get speed, heading and route without the maker's app, and exports it as GPX for Google Earth, Strava or any map.
+**It reads what the maker's app reads.** Many dashcams hide a GPS track inside each file. dashcam-toolkit decodes it, so you get speed, heading and route without the maker's app: as subtitles in your videos, on a map replay, and as GPX for Google Earth, Strava or any map.
+
+**It finds what you didn't save.** The G-sensor misses most close calls. dashcam-toolkit finds hard braking and swerves in the GPS track, and an AI agent can look through the footage itself to find the moment you describe.
 
 **It treats footage as evidence.** Your originals are never changed unless you explicitly ask. Every copy is checksum-verified, and evidence packs include untouched originals and a `SHA256SUMS` file anyone can check.
 

@@ -11,6 +11,9 @@ You can also call it by name: `/dashcam-toolkit` in Claude Code, or `$dashcam-to
 | *"Back up my dashcam card to ~/Dashcam and empty the card"* | `import /Volumes/SDCARD ~/Dashcam --move` |
 | *"Join yesterday's drives into single videos"* | `trips ~/Dashcam/2026-11-19` |
 | *"Get the clip from 4:57 pm, 30 seconds either side"* | `moment ... --at "16:57"` |
+| *"Find when the white bus cut me off"* | `sheet ~/Dashcam/2026-11-19`, looks at the sheets, zooms in with `--every 1`, then `moment` |
+| *"Any close calls on today's drive?"* | `nearmiss ~/Dashcam/2026-11-19` (`--reel` for a video of them) |
+| *"Show me the drive on a map"* | `replay ~/Dashcam/2026-11-19` |
 | *"What did the G-sensor catch this week?"* | `events ~/Dashcam` |
 | *"Someone hit me at 10:13. Make a pack for my insurer."* | `pack ... --at "10:13" --note "..." --zip` |
 | *"How far did I drive, and what was my top speed?"* | `log ~/Dashcam` |
@@ -30,7 +33,7 @@ You can also call it by name: `/dashcam-toolkit` in Claude Code, or `$dashcam-to
 - **Overwrite your files.** `privacy --replace` and `import --move` change or remove the camera's files, so the agent only uses them when you've clearly asked.
 - **Install software.** It gives you the command and waits.
 - **Upload anything.** Everything stays on your computer.
-- **Guess the time of an incident.** If you don't know it, the agent looks at the emergency clips and the stamp on frames, then confirms with you before building an evidence pack.
+- **Guess the time of an incident.** If you don't know it, the agent checks the emergency clips and near misses, and looks through contact sheets of the footage, then confirms the moment with you before building an evidence pack.
 
 ## Tips
 

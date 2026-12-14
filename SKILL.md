@@ -1,6 +1,6 @@
 ---
 name: dashcam-toolkit
-description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import and back up an SD card with verified copies, join the short clips into one video per drive, cut out the moment something happened, list and collect emergency (G-sensor) clips, build an evidence pack for insurance or police with a report, GPS location and checksums, read the hidden GPS track (speed, route, GPX), make a drive log with distance and speed, and strip audio, GPS and metadata (optionally blur the speed/location stamp) before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or wants to remove the audio or in-car conversation from car videos, even if they don't name the skill. All edits are lossless unless the stamp is blurred.
+description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import an SD card with verified copies, join clips into one video per drive with live speed and position subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses (hard braking, swerves) the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map synced with the video, read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or wants to remove the audio from car videos, even if they don't name the skill. Lossless unless the stamp is blurred.
 compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). No Python packages needed.
 ---
 
@@ -59,9 +59,13 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 | Copy an SD card to the computer / back it up / free the card | `import CARD LIBRARY` (add `--move` only if they want the card emptied) |
 | Watch a whole drive as one video instead of 3-minute pieces | `trips FOLDER` |
 | Get the bit where something happened ("the guy who cut me off at 5:40") | `moment FOLDER --at "2026-11-19 17:40:12"` |
+| Find a moment they can describe but can't time ("when the white bus cut me off", "the toll booth") | `sheet FOLDER`, then look at the sheets (see below), then `moment` |
+| Find close calls, hard braking or swerves, especially ones the camera didn't save | `nearmiss FOLDER` (`--clips` to cut each one, `--reel` for one video of all of them) |
+| Replay a drive with the route on a map and a speed chart | `replay FOLDER` (one `.html` page per drive, next to the joined videos) |
 | See what the G-sensor / emergency button saved | `events FOLDER` (`--collect` to copy them out) |
 | Send footage to insurance, police or a lawyer | `pack FOLDER --at "..." --note "..." --zip` |
 | Know where and how far they drove, speeds, a GPX for maps | `log FOLDER` (and `trips` writes one `.gpx` per drive) |
+| See the speed while watching a joined drive or a cut | nothing extra: `trips` and `moment` add speed, heading and position as a subtitle track |
 | Share or post a clip without the in-car audio, GPS or metadata | `privacy FILE_OR_FOLDER` (add `--blur-stamp` to hide the on-screen speed/location) |
 | Just remove the sound from dashcam (or any) videos | `privacy FOLDER` (lossless; `--replace` overwrites the originals) |
 
@@ -73,11 +77,48 @@ Every command takes one or more files or folders, searched recursively. Run `pyt
 - **`--at` takes several forms:** `"2026-11-19 16:56:11"`, `"2026-11-19 16:56"`, or just `"16:56:11"` when all the footage is from one day. If the footage spans several days and no date is given, the tool refuses and asks for the date. Don't guess the date.
 - **If the user describes an event but doesn't give a time,** look for it:
   - in the `events` list (the emergency button and the G-sensor mark the moment);
-  - in `scan --clips`;
-  - by grabbing a few frames from the likely clip (`ffmpeg -ss 60 -i CLIP -frames:v 1 frame.jpg`) and reading the stamp.
+  - in `nearmiss` (hard braking or a swerve is often the moment itself);
+  - on contact sheets: see "Finding a moment by looking" below.
 
   Then confirm the moment with the user before building an evidence pack.
 - **Where the times come from:** for most cameras, the file name. For 70mai emergency clips, the name is the trigger moment and the recording starts about 5.5 seconds earlier. The tool accounts for this. Details: `references/formats.md`.
+
+## Finding a moment by looking (contact sheets)
+
+You can find things in the footage that no metadata records: a vehicle, a sign, a junction, a toll booth.
+
+1. Run `python3 "$DASHCAM" sheet FOLDER`. It writes JPEG grids into `dashcam-output/sheets/`: 16 frames per sheet, each labelled with the dashcam time and the GPS speed (and `EMERGENCY` for emergency clips). It picks the spacing so each drive fits on about 8 sheets and prints it, e.g. "one every 10 s". Use `--camera rear` for the rear camera, and `--from`/`--to` to limit the time.
+2. Look at each sheet with your image-viewing tool (for example, read the JPEG file). Note the times of the frames that might match.
+3. Zoom in around a candidate: `sheet FOLDER --from "2026-11-19 16:59:10" --to "2026-11-19 16:59:40" --every 1`. Repeat until you have the second.
+4. Tell the user what you found and the time, then cut it with `moment` (or `pack` for an incident).
+
+Things move fast between frames: a car that cuts in can appear and disappear within 5 seconds, so step down to `--every 1` or `2` around anything promising. `--json` lists every frame's time, clip and speed if you need them.
+
+## Near misses
+
+`nearmiss` reads the GPS speed and heading (once a second) and finds:
+
+| Kind | What it means | Default threshold |
+|---|---|---|
+| Hard braking | speed falling fast | 0.3 g (about 11 km/h lost per second) |
+| Sharp acceleration | speed rising fast | 0.3 g |
+| Sharp turn | turning hard at speed (over 15 km/h) | 0.4 g sideways |
+| Swerve | a sharp turn one way and back within about 4 seconds | 0.4 g sideways |
+
+- Each moment says whether an emergency clip already covers it ("saved by the camera") or not. The unsaved ones are the point: the G-sensor often misses a hard stop.
+- Forces are averaged over 2 seconds, so a short jolt (a pothole, a bump) reads lower than the camera's G-sensor shows, and a crash at low speed may not show at all. It finds driving events, not impacts.
+- If nothing is found, the tool prints the strongest braking, acceleration and turning it saw. Lower `--brake-g`, `--accel-g` or `--turn-g` to see milder moments.
+- `--clips` cuts each moment from every camera (10 s before and after by default) with a subtitle naming what happened; `--reel` also joins them into one video per camera.
+- It needs GPS in the files (70mai today). Without it, say so; `sheet` is the fallback.
+
+## Drive replay page
+
+`replay FOLDER` joins each drive (reusing the files `trips` already made) and writes `<drive>_replay.html` next to them. The page plays the video with a moving dot on a map, a speed chart and a list of near misses and emergency clips. Clicking the map, the chart or a moment jumps the video there; the Front/Rear buttons switch camera at the same moment.
+
+- The page loads the map from OpenStreetMap, which needs the internet and tells their tile servers roughly where the drive was. `--no-map` draws the route on its own instead (works offline).
+- The page contains the GPS track, so treat it like the footage: don't publish it.
+- Safari plays HEVC (most dashcams) best. Chrome and Edge play it where the computer supports HEVC; Firefox often can't, and the page says so.
+- Keep the page in the same folder as the videos it plays.
 
 ## Guardrails
 
@@ -107,7 +148,7 @@ Every command takes one or more files or folders, searched recursively. Run `pyt
   - `privacy` without blur is also lossless.
   - Cuts start on a keyframe. Dashcams write one every second, so a cut can begin up to a second before the requested time.
 - **Re-encoded:** only `privacy --blur-stamp`. It uses the hardware encoder on a Mac and x265/x264 elsewhere, at the source bitrate. Say so when you use it.
-- **Joined files drop the hidden GPS track.** ffmpeg can't copy it. `trips` saves each drive's route as a `.gpx` file instead, and the on-screen stamp stays in the picture.
+- **Joined files can't keep the hidden GPS track** (ffmpeg can't copy it). Instead, `trips` and `moment` add the speed, heading and position as a subtitle track, once a second; turn on subtitles in the player to see it. The video itself is untouched. `--no-telemetry` leaves the track out, and `trips` also saves each drive's route as a `.gpx` file.
 
 ## Cameras
 

@@ -53,6 +53,7 @@ Joins each drive into one video per camera, plus a `.gpx` of the route.
 - **Output names:** `2026-11-19_16-54_to_17-03_front.mp4` and `2026-11-19_16-54_to_17-03.gpx`.
 - **How it joins:** lossless concat. Video packets are identical to the camera's (verified with framemd5). The result's length is checked against the clips' total.
 - **What counts as a drive:** clips of normal recording with no pause longer than `--gap` minutes. If a camera's clips change format part-way (a resolution or codec change), that drive is written as several numbered parts.
+- **Telemetry:** when the footage has GPS, every joined video (rear included) gets a subtitle track with the time, speed, heading and position once a second, e.g. `16:59:24   31 km/h   0° N` over `51.50070, -0.12460`. Players show it when subtitles are turned on. It's `mov_text` in MP4/MOV and SRT in MKV; the video and audio are still copied untouched.
 
 Options:
 - `--gap MIN`: default 5.
@@ -61,6 +62,7 @@ Options:
 - `--list`: only list the drives; join nothing.
 - `--all-kinds`: also include emergency and parking clips (by default they're left out because they duplicate normal recording).
 - `--no-gpx`: don't write the route.
+- `--no-telemetry`: don't add the subtitle track.
 - `--out DIR`.
 
 ## moment PATHS --at TIME
@@ -71,12 +73,14 @@ Cuts the footage around a moment from every camera, and saves a still of the mom
 - **Partial coverage:** if the recording covers only part of the window, it says so, e.g. "only 17 s of 20 s recorded".
 - **GPS:** prints the speed, heading and location at that moment when the clip has GPS.
 - **Output:** `2026-11-19_16-57-05_front.mp4` and `.jpg`, plus the same for the other cameras.
+- **Telemetry:** each cut gets the same subtitle track as `trips`, lined up with where the cut really starts (the keyframe).
 
 Options:
 - `--before SEC` / `--after SEC`: default 30 each.
 - `--camera`.
 - `--mute`.
 - `--no-snapshot`.
+- `--no-telemetry`.
 - `--out DIR`.
 
 ## events PATHS
@@ -141,3 +145,50 @@ Options:
 - `--csv FILE`: where to save the CSV. The default is `dashcam-output/logs/drive-log.csv`.
 - `--json`: print JSON and write no CSV.
 - `--gap MIN`.
+
+## nearmiss PATHS
+
+Finds hard braking, sharp acceleration, sharp turns and swerves in the GPS track, ranked strongest first.
+- **How:** the change in GPS speed (and heading, for turns) over 2 seconds, converted to g. One-point GPS glitches and gaps in the track are ignored. Turns are only measured above 15 km/h, where the heading is steady.
+- **Kinds:** `hard braking`, `sharp acceleration`, `sharp turn` (left or right), `swerve` (a sharp turn and back within about 4 s).
+- **Each moment shows:** the time, the force, the speeds before and after (or the speed, for turns), the place with a map link, and whether an emergency clip already covers it ("saved by the camera").
+- **Limits:** a 2-second average reads lower than a G-sensor for short jolts, and low-speed knocks may not show. It needs GPS in the files.
+- **Calibration:** the tool always prints the strongest braking, acceleration and turning it found, so thresholds can be adjusted.
+
+Options:
+- `--brake-g G` (default 0.3), `--accel-g G` (default 0.3), `--turn-g G` (default 0.4).
+- `--clips`: cut each moment from every camera into `dashcam-output/near-misses/`, e.g. `2026-11-19_16-59-25_hard-braking_front.mp4`. Each cut has the telemetry subtitles, with the description of the moment on top while it happens.
+- `--reel`: as `--clips`, then join the cuts into `near-misses_<date>_front.mp4` (one per camera).
+- `--before SEC` / `--after SEC`: default 10 each.
+- `--camera`, `--mute`, `--out DIR`.
+- `--json`: print `{"thresholds_g", "strongest_g", "moments": [...]}`; each moment has `kind`, `time`, `g`, `start`, `end`, `speed_from_kmh`, `speed_to_kmh`, `direction`, `lat`, `lon`, `saved_by_camera`, `description`.
+
+## sheet PATHS
+
+Contact sheets: JPEG grids of frames, each labelled with the dashcam time and GPS speed, for finding a moment by eye.
+- **Output:** `dashcam-output/sheets/2026-11-19_16-54-01_to_16-56-31_front_every10s.jpg` and so on. A header line on each sheet gives the date, camera, time range and spacing. One set per drive; gaps in the recording are skipped. Frames from emergency clips are marked `EMERGENCY`.
+- **Spacing:** by default it's chosen so each drive fits on about 8 sheets (2, 5, 10, 15, 20, 30, 60 s ...). It's printed.
+- **Speed:** about 0.1 s per frame on a recent Mac (it seeks to each frame rather than decoding everything).
+- The labels are drawn by the tool itself, so this works with any ffmpeg build.
+
+Options:
+- `--from TIME` / `--to TIME`: only this stretch (same formats as `--at`).
+- `--every SEC`: seconds between frames.
+- `--camera auto|front|rear|interior|unknown`: default `auto` (front, or the only camera).
+- `--cols N` / `--rows N`: default 4 x 4.
+- `--tile-width PX`: default 384.
+- `--gap MIN`, `--out DIR`.
+- `--json`: print the sheets with every frame's `time`, `speed_kmh`, `clip` and `offset_s`.
+
+## replay PATHS
+
+One page per drive: `<drive>_replay.html` next to the joined videos in `dashcam-output/trips/`. Drives that haven't been joined yet are joined first (as `trips` does); existing joins are reused.
+- **The page:** the video with Front/Rear buttons, an OpenStreetMap map with the route and a moving dot, a speed chart, and a list of near misses (`nearmiss` defaults) and emergency clips. Clicking the map, the chart or a moment jumps the video there.
+- **Self-contained:** the data is inside the HTML; only the map library (Leaflet, from unpkg with an integrity hash) and the map tiles come from the internet. Without them the route is drawn on its own.
+- **Playback:** the browser must support the video's codec. HEVC works in Safari, and in Chrome or Edge where the computer supports it.
+
+Options:
+- `--drive N [N ...]`: only these drives (numbers as in `trips --list`).
+- `--camera`: default all.
+- `--no-map`: don't load the online map (private and offline).
+- `--gap MIN`, `--out DIR` (use the same `--out` as `trips` if you gave one there).
