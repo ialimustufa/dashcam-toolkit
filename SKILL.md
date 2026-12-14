@@ -115,10 +115,10 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 
 ## Drive replay page
 
-`replay FOLDER` joins each drive (reusing the files `trips` already made) and writes `<drive>_replay.html` next to them. The page plays the video with a moving dot on a map, a speed chart and a list of near misses and emergency clips. Clicking the map, the chart or a moment jumps the video there; the Front/Rear buttons switch camera at the same moment.
+`replay FOLDER` joins each drive (reusing the files `trips` already made) and writes `<drive>_replay.html` next to them. The page plays the video with a G-force meter and a speedometer on it, a moving dot on a map (dark, streets or satellite), the drive's records (top speed, hardest braking, sharpest turn...), a speed or G-force chart and a list of near misses and emergency clips. Clicking the map, the chart, a record or a moment jumps the video there; Front/Rear switch camera at the same moment, "Both" shows the other camera in the corner, and 1x-8x plays faster. Where GPS drops out (a tunnel) it says "no GPS".
 
-- The page loads the map from OpenStreetMap, which needs the internet and tells their tile servers roughly where the drive was. `--no-map` draws the route on its own instead (works offline).
-- The page contains the GPS track, so treat it like the footage: don't publish it.
+- The page loads map tiles from Esri (and OpenStreetMap when it's on a website), which needs the internet and tells their servers roughly where the drive was. `--no-map` draws the route on its own instead (works offline).
+- The page contains the GPS track, so treat it like the footage. To put one online, use `--share` (H.264 videos any browser plays, no audio, GPS track or metadata), `--hide-ends 5` so it doesn't show where the drive starts and ends (home), `--from`/`--to` for just the part worth showing, and `--title` to name it. Tell the user the page still shows the route, times and speeds, and the stamp in the picture shows the position.
 - Safari plays HEVC (most dashcams) best. Chrome and Edge play it where the computer supports HEVC; Firefox often can't, and the page says so.
 - Keep the page in the same folder as the videos it plays.
 

@@ -6,7 +6,7 @@ No. Joining, cutting and stripping copy the camera's video exactly; nothing is r
 
 ## Does it upload my footage anywhere?
 
-No. Everything runs on your computer. There's no account and no network access, except the installer downloading the tool from GitHub, and the map on a [replay page](guides/replay.md), which your browser loads from OpenStreetMap (turn it off with `--no-map`).
+No. Everything runs on your computer. There's no account and no network access, except the installer downloading the tool from GitHub, and the map on a [replay page](guides/replay.md), which your browser loads from Esri (turn it off with `--no-map`).
 
 ## Which dashcams does it work with?
 

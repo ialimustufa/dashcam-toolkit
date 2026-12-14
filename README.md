@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 | *"Join each drive into one video"* | One video per drive per camera, e.g. `2026-11-19_16-54_to_17-03_front.mp4`, with your speed, heading and position as a subtitle track, plus the route as a `.gpx` file. |
 | *"Find when the white bus cut me off"* / *"When did I pass the toll booth?"* | The agent makes contact sheets (grids of frames labelled with time and speed), looks through them, zooms in to the second, and cuts the clip. |
 | *"Did I have any close calls this week?"* | Hard braking, sharp acceleration, sharp turns and swerves found from the GPS track, strongest first, each marked as saved by the camera or not. It can cut each one and join them into a reel. |
-| *"Show me yesterday's drive on a map"* | A page per drive: the video, a dot moving along the route on a map, and a speed chart, all in sync. Click anywhere on the map or chart to jump there. |
+| *"Show me yesterday's drive on a map"* | A page per drive: the video (both cameras), a dot moving along the route on a map, a speedometer, a G-force meter and a chart, all in sync. Click anywhere on the map or chart to jump there. `--share` makes one you can put online. |
 | *"Make a 2-minute film of our Goa trip, with the ghat road in real time"* | A title card, the drives as a timelapse, the moments you (or the agent) picked at normal speed, and the route drawn at the end. Long stops are left out, the stamp with your position is cropped off, and you can add music. |
 | *"Is my dashcam card OK?"* | Clips that can't be read, gaps in the recording while driving, clips cut short, a wrong clock, and how many hours of driving the card holds before it loops. |
 | *"Get me the clip from 4:57 pm yesterday, 30 seconds either side"* | A cut from every camera, plus a still frame. Clip boundaries are handled for you. It also prints your speed and location at that moment. |
@@ -57,9 +57,9 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 | *"How far did I drive this week? Top speed?"* | A drive log with distance, max and average speed, and start/end locations, as a table and a CSV. |
 | *"Remove the audio before I post this"* / *"Blur the speed and location stamp"* | Copies with the in-car audio, hidden GPS track and metadata removed, optionally with the on-screen stamp blurred. |
 
-![A drive replay page: the front-camera video, the route on a map and the speed chart, in sync](docs/assets/replay.jpg)
+[![A drive replay page: the front camera with a G-force meter, a speedometer and the rear camera on it, the route on a map, the drive's records and a speed chart, in sync](docs/assets/replay.jpg)](https://ialimustufa.github.io/dashcam-toolkit/demo/coastal-road/)
 
-*A replay page (`replay`), made from generated test footage on a made-up route in London.*
+*A replay page (`replay`) of a real night drive over Mumbai's Coastal Road and the Bandra-Worli Sea Link. [Open the live page](https://ialimustufa.github.io/dashcam-toolkit/demo/coastal-road/).*
 
 ## Using it with an agent
 

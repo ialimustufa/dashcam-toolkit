@@ -184,13 +184,18 @@ Options:
 ## replay PATHS
 
 One page per drive: `<drive>_replay.html` next to the joined videos in `dashcam-output/trips/`. Drives that haven't been joined yet are joined first (as `trips` does); existing joins are reused.
-- **The page:** the video with Front/Rear buttons, an OpenStreetMap map with the route and a moving dot, a speed chart, and a list of near misses (`nearmiss` defaults) and emergency clips. Clicking the map, the chart or a moment jumps the video there.
-- **Self-contained:** the data is inside the HTML; only the map library (Leaflet, from unpkg with an integrity hash) and the map tiles come from the internet. Without them the route is drawn on its own.
-- **Playback:** the browser must support the video's codec. HEVC works in Safari, and in Chrome or Edge where the computer supports it.
+- **The page:** the video with Front/Rear buttons, "Both" (the other camera in the corner), 1x-8x speed, "Gauges" and "Full screen"; on the video, a G-force meter (friction circle, last 10 s as a trail) at the top left and a speedometer at the top; a map (dark, streets or satellite) with the route and a moving dot; the drive's records (top speed, hardest braking and acceleration, sharpest turn, average moving speed, time stopped, time without GPS); a speed or G-force chart; and a list of near misses (`nearmiss` defaults) and emergency clips. Clicking the map, the chart, a record or a moment jumps the video there. Keys: space, arrows (5 s, shift 30 s), C, B, G (gauges), F (full screen), 1-4.
+- **G-forces** come from the GPS speed and heading, 1 s either side of each point (as `nearmiss` measures them). Each point in the page's data is `[seconds, lat, lon, km/h, heading, forward g, sideways g]`; forward is negative when braking, sideways negative turning left.
+- **No GPS** (a tunnel): more than 5 s without a point shows "no GPS", a dashed line on the map and a hatched band on the chart.
+- **Self-contained:** the data is inside the HTML; only the map library (Leaflet, from unpkg with an integrity hash) and the map tiles (Esri dark, streets and satellite; OpenStreetMap too when the page is on a website) come from the internet. If a tile server refuses every tile, the page tries the next one. Without any, the route is drawn on its own. OpenStreetMap's tiles aren't offered for a page opened as a file: their servers refuse it ("Access blocked"), and CARTO's now need a key.
+- **Playback:** the browser must support the video's codec. HEVC works in Safari, and in Chrome or Edge where the computer supports it. `--share` videos are H.264 and play everywhere.
 
 Options:
 - `--drive N [N ...]`: only these drives (numbers as in `trips --list`).
-- `--camera`: default all.
+- `--from TIME`, `--to TIME`: only this part, and only the drives at that time. The videos are joined for just that part (named with seconds, e.g. `2026-11-23_00-58-12_to_01-08-30_front.mp4`) and the page is `<from>_to_<to>_replay.html`.
+- `--hide-ends MIN`: leave out the first and last MIN minutes of every drive, so the page doesn't show where it starts and ends (home). Combine with `--from`/`--to`.
+- `--title TEXT`: the page's title, e.g. "Mumbai Coastal Road Drive". Default "Drive" and the date and time; the date and time are shown under any title.
+- `--share`: for putting the page online. Each piece is re-encoded frame-accurately as H.264 (at most 720p, light denoise, CRF 30, fast start; about 0.75 Mb/s for 5 MP night footage) with no audio, subtitle/GPS track or metadata, as `..._<camera>_share.mp4`; the page is `..._replay_share.html`. Remind the user the page still shows the route, times and speeds, and the camera's stamp shows the position.
 - `--no-map`: don't load the online map (private and offline).
 - `--gap MIN`, `--out DIR` (use the same `--out` as `trips` if you gave one there).
 

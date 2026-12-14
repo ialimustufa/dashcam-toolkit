@@ -9,9 +9,14 @@
 python3 scripts/dashcam.py film ~/Dashcam --title "Goa 2026" --keep "2026-11-19 16:59:10+20" --music song.mp3
 ```
 
-![Three stills from a film: the title card, the timelapse and the route](../assets/film.jpg)
+![Four stills from a film: the title card, the Coastal Road tunnel, the Bandra-Worli Sea Link at night, and the route](../assets/film.jpg)
 
-Made from generated test footage, on a made-up route in London.
+*A 45-second film of a real night drive along Mumbai's Coastal Road and over the Bandra-Worli Sea Link, with the tunnel and the Sea Link's cables kept in real time:*
+
+```bash
+python3 scripts/dashcam.py film /Volumes/70MAI --from "2026-11-23 00:58" --to "2026-11-23 01:08" --length 45 \
+    --title "Coastal Road to Sea Link" --keep "2026-11-23 00:59:20+8" --keep "2026-11-23 01:06:04+10"
+```
 
 ## What goes in
 

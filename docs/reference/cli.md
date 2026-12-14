@@ -186,16 +186,21 @@ Contact sheets: JPEG grids of frames, each labelled with the dashcam time and GP
 ## replay
 
 ```text
-replay PATHS [--drive N ...] [--camera CAM] [--no-map] [--gap MIN] [--out DIR]
+replay PATHS [--drive N ...] [--from TIME] [--to TIME] [--hide-ends MIN] [--title TEXT] [--share] [--camera CAM]
+       [--no-map] [--gap MIN] [--out DIR]
 ```
 
-A web page per drive with the video, a map and a speed chart in sync, next to the joined videos. Joins drives that haven't been joined yet. [Guide](../guides/replay.md)
+A web page per drive with the video, a map, a speedometer, a G-force meter and a chart in sync, next to the joined videos. Joins drives that haven't been joined yet. [Guide](../guides/replay.md)
 
 | Option | |
 |---|---|
 | `--drive N ...` | Only these drives (numbers from `trips --list`). |
+| `--from TIME`, `--to TIME` | Only this part, and only the drives at that time. |
+| `--hide-ends MIN` | Leave out the first and last MIN minutes of each drive, so the page doesn't show where it starts and ends. |
+| `--title TEXT` | A title for the page. Default "Drive" and the date and time, which are shown under any title. |
+| `--share` | Re-encode the videos as H.264 (720p at most) with no audio, GPS track or metadata, for putting the page online. |
 | `--camera` | Only this camera. Default all. |
-| `--no-map` | Don't load OpenStreetMap; draw the route on its own. |
+| `--no-map` | Don't load online map tiles; draw the route on its own. |
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/trips`. |
 

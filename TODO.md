@@ -10,7 +10,7 @@ Version 1.2 covers import, trips (with telemetry subtitles), moment, events, evi
 - [ ] **dual-view**: front and rear side by side or picture-in-picture, in sync.
 - [ ] **route-map**: a picture (PNG) of a drive's route, coloured by speed, for reports and sharing. The replay page already shows the route on an interactive map.
 - [ ] **film captions**: the speed, place or date drawn on the film's timelapse, and a picture-in-picture rear view.
-- [ ] `--from`/`--to` for `nearmiss`, `events` and `log`, `--drive` for `trips` (like `replay`), and `--out` for `log` (it has `--csv`), like the other commands. On a big card, `trips` can only join everything at once.
+- [ ] `--from`/`--to` for `nearmiss`, `events` and `log`, `--drive` and `--from`/`--to` for `trips` (like `replay`), and `--out` for `log` (it has `--csv`), like the other commands. On a big card, `trips` can only join everything at once.
 - [ ] **gps-export**: GPX, KML or CSV straight from clips, without joining anything, and a speed graph.
 
 ## Cameras

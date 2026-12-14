@@ -495,9 +495,42 @@ class TestCommands(unittest.TestCase):
             self.assertTrue((out / v["name"]).exists())
             self.assertEqual(len(v["timeline"]), 3)
         self.assertEqual([e["kind"] for e in data["events"]], ["hard braking"])
+        self.assertTrue(all(len(p) == 7 for p in data["points"]))     # ... km/h, heading, forward g, sideways g
+        self.assertLess(min(p[5] for p in data["points"] if p[5] is not None), -0.3)    # the hard braking
         r = run("replay", self.card, "--drive", "1", "--no-map", "--out", out)
         self.assertIn("skip", r.stdout)                     # reuses the joined videos
         self.assertNotIn("leaflet.js", page.read_text())
+
+    def test_replay_part_of_a_drive_to_share(self):
+        out = self.out("replay-share")
+        r = run("replay", self.card, "--from", "2026-11-19 16:54:03", "--to", "2026-11-19 16:54:10", "--share",
+                "--title", "Coast run", "--out", out)
+        page = out / "2026-11-19_16-54-03_to_16-54-10_replay_share.html"
+        self.assertTrue(page.exists(), r.stdout + r.stderr)
+        self.assertIn("1 near-miss", r.stdout)
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                    page.read_text(), re.S).group(1))
+        self.assertEqual(data["t0"], "2026-11-19 16:54:03")
+        self.assertEqual((data["title"], data["when"]), ("Coast run", "19 Nov 2026, 16:54-16:54"))
+        self.assertIn("<title>Coast run</title>", page.read_text())
+        self.assertEqual((data["points"][0][0], data["points"][-1][0]), (0, 7))
+        for v in data["videos"]:
+            self.assertTrue(v["name"].endswith("_share.mp4"), v["name"])
+            self.assertEqual(v["timeline"][0][:2], [0, 0])    # a frame-accurate start, at --from
+            streams = ffprobe_json(out / v["name"])["streams"]
+            self.assertEqual([s["codec_type"] for s in streams], ["video"])     # no audio, no GPS subtitles
+            self.assertEqual(streams[0]["codec_name"], "h264")
+            self.assertAlmostEqual(dashcam.media_duration(out / v["name"]), 7, delta=0.3)
+
+    def test_replay_hides_the_ends_of_a_drive(self):
+        out = self.out("replay-hide")
+        r = run("replay", self.card, "--hide-ends", "0.05", "--camera", "front", "--out", out)   # 3 s each end
+        self.assertTrue((out / "2026-11-19_16-54-04_to_16-54-10_replay.html").exists(), r.stdout)
+        self.assertIn("Drive 2: 2026-11-19 17:30-17:30 is too short", r.stdout)
+        data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>',
+                                    (out / "2026-11-19_16-54-04_to_16-54-10_replay.html").read_text(), re.S).group(1))
+        self.assertEqual([p[0] for p in data["points"]][:1], [0])
+        self.assertEqual(data["points"][-1][0], 6)
 
     def test_film(self):
         out = self.out("film")

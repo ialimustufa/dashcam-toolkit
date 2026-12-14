@@ -50,7 +50,7 @@ Whole drives with your speed on screen, the moment something happened (even if y
 
     ---
 
-    A page per drive: the video, a dot moving along your route, and a speed chart, in sync. Click the map or the chart to jump the video there.
+    A page per drive: the video from both cameras, a dot moving along your route, a speedometer and a G-force meter, in sync. Click the map or the chart to jump there. [See a real one](demo/coastal-road/index.html).
 
     [:octicons-arrow-right-24: Replay a drive](guides/replay.md)
 

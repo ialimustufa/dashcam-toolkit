@@ -73,7 +73,11 @@ Windows over the threshold are grouped into moments; a hard stop is widened to t
 
 ## Replay page
 
-The page is a single HTML file with the GPS track, the video timelines and the moments embedded as JSON. Each joined video's timeline maps its playback position to the dashcam clock, which is how the map, the chart and both cameras stay in step even across a gap in the recording. The map is [Leaflet](https://leafletjs.com) (loaded from unpkg with an integrity hash) with OpenStreetMap tiles; if it can't load, the page draws the route itself.
+The page is a single HTML file with the GPS track, the video timelines and the moments embedded as JSON. Each joined video's timeline maps its playback position to the dashcam clock, which is how the map, the chart and both cameras stay in step even across a gap in the recording. The map is [Leaflet](https://leafletjs.com) (loaded from unpkg with an integrity hash) with Esri's tiles (dark, streets and satellite). OpenStreetMap's own tiles are offered only when the page is on a website, because their servers refuse requests from a page opened as a file, which is how a replay is usually opened. If a tile server refuses every tile the page tries the next; if Leaflet can't load at all, the page draws the route itself.
+
+The G-forces are worked out for each GPS point from the speed and heading one second either side, as [near misses](../guides/near-misses.md) does: forward g from the change in speed, sideways g from the turn rate times the speed. One-point GPS glitches are removed first, and sideways g is only measured above 15 km/h, where the heading is steady. The rear camera in the corner is a second video element kept within about half a second of the main one.
+
+`--share` re-encodes each piece of the drive separately, with a frame-accurate start, then joins them without re-encoding again, so the page's timeline is exact.
 
 ## Road-trip film
 

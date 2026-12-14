@@ -836,10 +836,12 @@ def extradata_hash(path: Path) -> str:
     return r.stdout.strip()
 
 
-def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expected: float,
-                 srt: Optional[str] = None) -> bool:
+def concat_files(parts: Sequence[Path], ref: Optional[Clip], out: Path, mute: bool, expected: float,
+                 srt: Optional[str] = None, faststart: bool = False) -> bool:
     """Join files losslessly with ffmpeg's concat demuxer; checks the result's length.
-    `srt`: optional telemetry subtitles to add as a subtitle track (the video is still copied as is)."""
+    `ref`: the camera's clip the parts came from (for the HEVC tag), or None for files this tool encoded.
+    `srt`: optional telemetry subtitles to add as a subtitle track (the video is still copied as is).
+    `faststart`: put the index at the front, so a browser can start playing before it has the whole file."""
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as lst:
         lst.write("ffconcat version 1.0\n")
@@ -860,7 +862,8 @@ def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expect
                 srt_path = sf.name
             extra_in, extra_out = ["-i", srt_path], ["-map", "1:0"] + subtitle_args(out)
         ok, err = run_ffmpeg(demux + ["-i", list_path] + extra_in + maps + extra_out[:2] +
-                             ["-c", "copy"] + extra_out[2:] + hevc_tag(ref, out) + [str(tmp_out)])
+                             ["-c", "copy"] + extra_out[2:] + (hevc_tag(ref, out) if ref else []) +
+                             (["-movflags", "+faststart"] if faststart else []) + [str(tmp_out)])
         if ok:
             got = media_duration(tmp_out)
             if abs(got - expected) > max(2.0, 0.01 * expected):
@@ -886,6 +889,23 @@ def cut_piece(clip: Clip, t0: float, t1: float, out: Path, mute: bool, pad: floa
     length = min(t1 - t0 + pad, clip.duration - t0)
     ok, err = run_ffmpeg(["-ss", f"{t0:.3f}", "-i", str(clip.path), "-t", f"{length:.3f}"] + maps +
                          ["-c", "copy", "-avoid_negative_ts", "make_zero"] + hevc_tag(clip, out) + [str(out)])
+    if not ok:
+        warn(err)
+    return ok
+
+
+SHARE_HEIGHT = 720
+
+
+def encode_share(clip: Clip, t0: float, t1: float, out: Path) -> bool:
+    """Re-encode part of a clip as H.264 that any browser plays: at most 720 pixels high, no audio, no GPS
+    or other data tracks, no metadata. The cut is frame-accurate, so it starts exactly at t0.
+    A light denoise first: sensor noise (worst at night) otherwise takes most of the bits. About 0.75 Mb/s
+    for 5 MP night footage, a fifth of a plain encode, with the stamp still sharp."""
+    vf = f"hqdn3d=2:1.5:6:4.5,scale=-2:'min({SHARE_HEIGHT},ih)':flags=lanczos,format=yuv420p"
+    ok, err = run_ffmpeg(hwaccel_args() + ["-ss", f"{t0:.3f}", "-i", str(clip.path), "-t", f"{t1 - t0:.3f}",
+                          "-map", "0:v:0", "-vf", vf, "-c:v", "libx264", "-preset", "slow", "-tune", "film",
+                          "-crf", "30", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", str(out)])
     if not ok:
         warn(err)
     return ok
@@ -1163,6 +1183,27 @@ def find_manoeuvres(points: Sequence[GpsPoint], brake_g: float = 0.3, accel_g: f
     return kept, peak
 
 
+def point_forces(points: Sequence[GpsPoint]) -> List[Optional[Tuple[float, float]]]:
+    """(forward, sideways) force in g at each point, from the speed and heading 1 s either side: the same
+    2-second average find_manoeuvres uses. Forward is negative when braking; sideways is negative turning left.
+    None where it can't be worked out (the ends of the track, or next to a gap in the GPS)."""
+    found: Dict[int, Tuple[float, float]] = {}
+    for run in _gps_runs(points):
+        v = _despike([p.speed_kmh for p in run], 8)
+        hd = _despike(_unwrap([p.heading for p in run]), 45)
+        for i in range(1, len(run) - 1):
+            secs = (run[i + 1].time - run[i - 1].time).total_seconds()
+            if not 1.5 <= secs <= 3.2:
+                continue
+            fwd = (v[i + 1] - v[i - 1]) / 3.6 / secs / GRAVITY
+            side = 0.0
+            if min(v[i - 1:i + 2]) >= MIN_TURN_KMH:
+                side = math.radians(hd[i + 1] - hd[i - 1]) / secs * (v[i] / 3.6) / GRAVITY
+            clamp = lambda g: round(max(-2.0, min(2.0, g)), 3)
+            found[id(run[i])] = (clamp(fwd), clamp(side))
+    return [found.get(id(p)) for p in points]
+
+
 def all_gps(clips: Sequence[Clip]) -> List[GpsPoint]:
     """The whole GPS track in this footage, one point per second, from whichever clips have one."""
     if not clips:
@@ -1357,7 +1398,7 @@ REPLAY_HTML = r"""<!DOCTYPE html>
 __LEAFLET__
 <style>
 :root { --bg:#141619; --panel:#1d2024; --line:#2c3036; --text:#ebe8e2; --muted:#9aa1a9; --amber:#ffb300;
-        --red:#ff5a4f; --blue:#5aa9ff; }
+        --red:#ff5a4f; --blue:#5aa9ff; --violet:#c77dff; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--text);
        font:14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
@@ -1369,26 +1410,59 @@ h2 { font-size:13px; margin:0 0 8px; font-weight:600; color:var(--muted); text-t
 main { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:14px; padding:0 22px 14px; }
 @media (max-width:900px) { main { grid-template-columns:1fr; } }
 .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; position:relative; }
-video { display:block; width:100%; background:#000; aspect-ratio:4/3; }
+.screen { position:relative; background:#000; }
+#video { display:block; width:100%; background:#000; aspect-ratio:16/9; }
+#pip { display:none; position:absolute; top:10px; right:10px; width:30%; z-index:4; cursor:pointer; background:#000;
+       border:2px solid rgba(255,255,255,.75); border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.5); }
 .bar { display:flex; align-items:center; gap:10px; padding:9px 12px; border-top:1px solid var(--line); flex-wrap:wrap; }
-.cams { display:flex; gap:4px; }
-.cams button, .moments button { font:inherit; color:var(--text); background:#2a2e34; border:1px solid var(--line);
-       border-radius:8px; padding:4px 11px; cursor:pointer; }
-.cams button[aria-pressed="true"] { background:var(--amber); color:#1a1a1a; border-color:var(--amber); font-weight:600; }
+.group { display:flex; gap:4px; }
+button { font:inherit; color:var(--text); background:#2a2e34; border:1px solid var(--line); border-radius:8px;
+         padding:4px 11px; cursor:pointer; }
+button:hover { background:#33383f; }
+button[aria-pressed="true"] { background:var(--amber); color:#1a1a1a; border-color:var(--amber); font-weight:600; }
+.rates button { padding:4px 8px; font-variant-numeric:tabular-nums; }
 .readout { margin-left:auto; display:flex; align-items:baseline; gap:16px; font-variant-numeric:tabular-nums; }
 .readout .speed { color:var(--amber); font-weight:700; font-size:20px; }
 .readout .muted { color:var(--muted); }
 .map-panel { min-height:380px; display:flex; flex-direction:column; }
 #map { flex:1; min-height:380px; background:#101214; }
 #map > svg.route { width:100%; height:100%; display:block; }
-.follow { position:absolute; right:10px; bottom:10px; z-index:1000; background:rgba(20,22,25,.85); padding:4px 9px;
+.follow { position:absolute; left:10px; bottom:10px; z-index:1000; background:rgba(20,22,25,.85); padding:4px 9px;
           border-radius:8px; font-size:12px; color:var(--text); display:flex; gap:6px; align-items:center; }
+.hud { position:absolute; top:10px; z-index:4; pointer-events:none; min-width:112px; max-width:260px;
+       background:rgba(14,16,19,.58); border:1px solid rgba(255,255,255,.14); border-radius:10px; padding:6px 6px 4px;
+       -webkit-backdrop-filter:blur(3px); backdrop-filter:blur(3px); }
+.hud svg { width:100%; height:auto; display:block; }
+.hud svg text { font-variant-numeric:tabular-nums; }
+#ghud { left:10px; width:17%; }
+#shud { left:50%; transform:translateX(-50%); width:21%; }
+.screen.nohud .hud { display:none; }
+@media (max-width:600px) { .hud { min-width:0; padding:3px; } #ghud { width:24%; } #shud { width:27%; } .gread { display:none; } }
+.gread { color:#d6d3cd; font-size:12px; line-height:1.3; min-height:16px; text-align:center; font-variant-numeric:tabular-nums; }
+#needle { transition:transform .2s linear; }
+.screen:fullscreen { display:flex; align-items:center; justify-content:center; }
+.screen:-webkit-full-screen { display:flex; align-items:center; justify-content:center; }
+.screen:fullscreen #video { width:100%; height:100%; aspect-ratio:auto !important; object-fit:contain; }
+.screen:-webkit-full-screen #video { width:100%; height:100%; aspect-ratio:auto !important; object-fit:contain; }
+.records { grid-column:1 / -1; padding:12px 14px; }
+.records ul { list-style:none; margin:0; padding:0; display:grid; gap:2px 18px;
+              grid-template-columns:repeat(auto-fill, minmax(400px, 1fr)); }
+.records li > * { width:100%; display:flex; gap:10px; align-items:baseline; padding:5px 8px; border-radius:8px;
+                  background:transparent; border:0; text-align:left; }
+.records li > button:hover { background:#262a30; }
+.records .k { color:var(--muted); }
+.records .v { margin-left:auto; font-weight:650; font-variant-numeric:tabular-nums; }
+.records .t { color:var(--muted); font-size:12px; width:62px; text-align:right; font-variant-numeric:tabular-nums; }
 .chart-panel { grid-column:1 / -1; padding:12px 14px 8px; }
+.chart-head { display:flex; align-items:center; gap:12px; margin-bottom:6px; flex-wrap:wrap; }
+.chart-head h2 { margin:0; }
+.legend { margin-left:auto; color:var(--muted); font-size:12px; display:flex; gap:14px; }
+.legend i { display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
 #chart { width:100%; height:180px; display:block; cursor:crosshair; user-select:none; }
 #chart text { fill:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; }
 .moments { grid-column:1 / -1; padding:12px 14px; }
 .moments ul { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
-.moments button { width:100%; text-align:left; display:flex; gap:12px; align-items:baseline; background:transparent; }
+.moments button { width:100%; text-align:left; display:flex; gap:12px; align-items:baseline; background:transparent; border:0; }
 .moments button:hover { background:#262a30; }
 .dot { width:9px; height:9px; border-radius:50%; flex:none; align-self:center; }
 .when { font-variant-numeric:tabular-nums; color:var(--muted); }
@@ -1397,24 +1471,38 @@ video { display:block; width:100%; background:#000; aspect-ratio:4/3; }
        border-bottom:1px solid var(--line); z-index:5; }
 .leaflet-container { background:#101214; font:inherit; }
 .leaflet-tooltip { font:12px/1.3 inherit; }
+.mapnote { position:absolute; left:10px; top:10px; z-index:1000; background:rgba(20,22,25,.9); padding:5px 9px;
+           border-radius:8px; font-size:12px; display:none; }
 footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
+kbd { font:11px ui-monospace, Menlo, monospace; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
 </style>
 </head>
 <body>
 <header><h1 id="title"></h1><div class="stats" id="stats"></div></header>
 <main>
   <section class="panel">
-    <video id="video" controls playsinline preload="metadata"></video>
+    <div class="screen" id="screen">
+      <video id="video" controls playsinline preload="metadata"></video>
+      <video id="pip" muted playsinline preload="metadata" title="The other camera. Click to swap."></video>
+      <div class="hud" id="ghud"><svg id="gmeter" viewBox="0 0 220 220" role="img" aria-label="G-force meter"></svg>
+        <div class="gread" id="gread"></div></div>
+      <div class="hud" id="shud"><svg id="speedo" viewBox="0 0 220 172" role="img" aria-label="Speedometer"></svg></div>
+    </div>
     <div class="msg" id="msg"></div>
     <div class="bar">
-      <div class="cams" id="cams"></div>
+      <div class="group" id="cams"></div>
+      <div class="group rates" id="rates"></div>
+      <div class="group" id="view"></div>
       <div class="readout"><span id="clock">--:--:--</span><span class="speed" id="speed">-- km/h</span>
         <span class="muted" id="heading"></span></div>
     </div>
   </section>
-  <section class="panel map-panel"><div id="map"></div>
+  <section class="panel map-panel"><div id="map"></div><div class="mapnote" id="mapnote"></div>
     <label class="follow"><input type="checkbox" id="follow" checked> Follow</label></section>
-  <section class="panel chart-panel"><h2>Speed</h2><svg id="chart" role="img" aria-label="Speed over time"></svg></section>
+  <section class="panel records"><h2>This drive</h2><ul id="records"></ul></section>
+  <section class="panel chart-panel">
+    <div class="chart-head"><h2>Chart</h2><div class="group" id="tabs"></div><div class="legend" id="legend"></div></div>
+    <svg id="chart" role="img" aria-label="Speed and G-force over time"></svg></section>
   <section class="panel moments" id="moments"><h2>Moments</h2><ul id="list"></ul></section>
 </main>
 <footer id="foot"></footer>
@@ -1423,12 +1511,14 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
 (function () {
   "use strict";
   var D = JSON.parse(document.getElementById("data").textContent);
-  var P = D.points;                    // [seconds from start, lat, lon, km/h, heading]
+  var P = D.points;                    // [seconds from start, lat, lon, km/h, heading, forward g, sideways g]
   var $ = function (id) { return document.getElementById(id); };
-  var video = $("video");
+  var video = $("video"), pip = $("pip");
   var COLORS = { "hard braking": "#ff5a4f", "sharp acceleration": "#ffd166", "sharp turn": "#c77dff",
                  "swerve": "#ff8fab", "emergency clip": "#5aa9ff" };
   var NS = "http://www.w3.org/2000/svg";
+  var GAP = 5;                         // seconds without a GPS point that count as "no GPS signal"
+  var RATES = [1, 2, 4, 8];
 
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   var hms = D.t0.split(" ")[1].split(":").map(Number), base = hms[0] * 3600 + hms[1] * 60 + hms[2];
@@ -1436,27 +1526,54 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     return pad(Math.floor(x / 3600)) + ":" + pad(Math.floor(x / 60) % 60) + ":" + pad(x % 60); }
   function compass(h) { return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.floor(((h % 360) + 382.5) / 45) % 8]; }
   function dur(s) { s = Math.round(s); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
-    return h ? h + " h " + m + " min" : m ? m + " min" : s + " s"; }
+    return h ? h + " h " + m + " min" : m >= 10 ? m + " min" : m ? m + " min " + (s % 60) + " s" : s + " s"; }
+  function gtext(g) { return Math.abs(g).toFixed(2) + " g"; }
+  function svgEl(tag, attrs) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
 
   $("title").textContent = D.title;
   document.title = D.title;
-  $("stats").innerHTML = "<span><b>" + dur(D.duration) + "</b> long</span><span><b>" + D.distance_km.toFixed(1) +
+  $("stats").innerHTML = (D.when && D.title.indexOf(D.when) < 0 ? "<span><b>" + D.when + "</b></span>" : "") +
+    "<span><b>" + dur(D.duration) + "</b> long</span><span><b>" + D.distance_km.toFixed(1) +
     " km</b></span><span>top speed <b>" + Math.round(D.max_speed) + " km/h</b></span><span><b>" +
     D.events.length + "</b> moment" + (D.events.length === 1 ? "" : "s") + "</span>";
-  $("foot").innerHTML = "Made by dashcam-toolkit. Times are the dashcam clock. Click the map, the speed chart " +
-    "or a moment to jump the video there." + (D.tiles ? " Map data &copy; OpenStreetMap contributors." : "");
+  $("foot").innerHTML = "Made by dashcam-toolkit. Times are the dashcam clock. G-forces are worked out from the GPS " +
+    "speed and heading over 2 seconds, so a short jolt reads lower than the camera's G-sensor would show. " +
+    "Click the map, the chart, a record or a moment to jump the video there. Keys: <kbd>space</kbd> play or pause, " +
+    "<kbd>&larr;</kbd> <kbd>&rarr;</kbd> 5 s (with <kbd>shift</kbd> 30 s), <kbd>C</kbd> switch camera, " +
+    "<kbd>B</kbd> both cameras, <kbd>G</kbd> gauges, <kbd>F</kbd> full screen, <kbd>1</kbd>&ndash;<kbd>4</kbd> speed.";
 
-  // ---------------------------------------------------------------- position at a time
+  // ---------------------------------------------------------------- where the car was at a time
+  var tMin = 0, tMax = Math.max(D.duration, P.length ? P[P.length - 1][0] : 1);    // the page's time span
+  var gaps = [];                       // stretches with no GPS fix, e.g. a tunnel: {s0, s1, a: point before, b: after}
+  if (P.length && P[0][0] - tMin > GAP) gaps.push({ s0: tMin, s1: P[0][0], a: null, b: P[0] });
+  for (var gi = 1; gi < P.length; gi++)
+    if (P[gi][0] - P[gi - 1][0] > GAP) gaps.push({ s0: P[gi - 1][0], s1: P[gi][0], a: P[gi - 1], b: P[gi] });
+  if (P.length && tMax - P[P.length - 1][0] > GAP) gaps.push({ s0: P[P.length - 1][0], s1: tMax, a: P[P.length - 1], b: null });
+
+  function mix(x, y, f) { return x == null || y == null ? (f < 0.5 ? x : y) : x + (y - x) * f; }
+  function state(p, s, gps) { return { s: s, lat: p[1], lon: p[2], v: gps ? p[3] : null, h: gps ? p[4] : null,
+    gl: gps ? p[5] : null, gt: gps ? p[6] : null, gps: gps }; }
   function at(s) {
     if (!P.length) return null;
-    if (s <= P[0][0]) return P[0];
-    if (s >= P[P.length - 1][0]) return P[P.length - 1];
+    if (s <= P[0][0]) return state(P[0], s, P[0][0] - s <= GAP);
+    var last = P[P.length - 1];
+    if (s >= last[0]) return state(last, s, s - last[0] <= GAP);
     var lo = 0, hi = P.length - 1;
     while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (P[mid][0] <= s) lo = mid; else hi = mid; }
-    var a = P[lo], b = P[hi], gap = b[0] - a[0];
-    if (gap > 5) return a;
-    var f = (s - a[0]) / gap;
-    return [s, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f, f < 0.5 ? a[4] : b[4]];
+    var a = P[lo], b = P[hi], f = (s - a[0]) / (b[0] - a[0]);
+    var lat = a[1] + (b[1] - a[1]) * f, lon = a[2] + (b[2] - a[2]) * f;
+    if (b[0] - a[0] > GAP) return { s: s, lat: lat, lon: lon, v: null, h: null, gl: null, gt: null, gps: false };
+    return { s: s, lat: lat, lon: lon, v: a[3] + (b[3] - a[3]) * f, h: f < 0.5 ? a[4] : b[4],
+             gl: mix(a[5], b[5], f), gt: mix(a[6], b[6], f), gps: true };
+  }
+  function index(s) {                  // first point at or after s
+    var lo = 0, hi = P.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (P[mid][0] < s) lo = mid + 1; else hi = mid; }
+    return lo;
   }
   function nearest(lat, lon) {
     var best = 0, bd = Infinity, k = Math.cos(lat * Math.PI / 180);
@@ -1466,17 +1583,23 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     }
     return best;
   }
-  function segments() {           // the track, split where GPS is missing
+  function segments() {                // the track, split where GPS is missing
     var out = [[]];
     for (var i = 0; i < P.length; i++) {
-      if (i && P[i][0] - P[i - 1][0] > 5) out.push([]);
+      if (i && P[i][0] - P[i - 1][0] > GAP) out.push([]);
       out[out.length - 1].push(P[i]);
     }
     return out;
   }
+  function gapNote(g) { return "No GPS signal for " + dur(g.s1 - g.s0) + ", " + clock(g.s0) + "-" + clock(g.s1) +
+    " (in a tunnel, for example)." + (g.a && g.b ? " The dashed line joins where it was lost and found again." : ""); }
 
-  // ---------------------------------------------------------------- video
-  var current = null, cam = D.videos.length ? D.videos[0].camera : null;
+  // ---------------------------------------------------------------- video, and the other camera in the corner
+  var camNames = [];
+  D.videos.forEach(function (v) { if (camNames.indexOf(v.camera) < 0) camNames.push(v.camera); });
+  var current = null, cam = camNames.length ? camNames[0] : null;
+  var both = camNames.length > 1, pipCurrent = null, pipBroken = false;
+
   function toAbs(v, t) {
     for (var i = 0; i < v.timeline.length; i++) {
       var seg = v.timeline[i];
@@ -1496,17 +1619,18 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     for (var i = 0; i < list.length; i++) if (toOffset(list[i], s) !== null) return list[i];
     return null;
   }
+  function otherCam() { for (var i = 0; i < camNames.length; i++) if (camNames[i] !== cam) return camNames[i]; return null; }
   function now() { return current ? toAbs(current, video.currentTime) : (P.length ? P[0][0] : 0); }
   function showMsg(text) { var m = $("msg"); m.textContent = text; m.style.display = text ? "block" : "none"; }
   function load(v, offset, play) {
     showMsg("");
-    function go() { video.currentTime = offset; if (play) video.play().catch(function () {}); update(); }
+    function go() { video.currentTime = offset; if (play) video.play().catch(function () {}); update(); syncPip(true); }
     if (current !== v) {
       current = v;
       video.src = v.src;
       video.addEventListener("loadedmetadata", go, { once: true });
     } else go();
-    markCams();
+    markButtons();
   }
   function seek(s, play) {
     var v = videoFor(cam, s);
@@ -1514,6 +1638,7 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     load(v, toOffset(v, s), play);
     update(s);
   }
+  function switchTo(c) { if (!c || c === cam) return; var s = now(), playing = !video.paused; cam = c; seek(s, playing); }
   video.addEventListener("ended", function () {
     var s = now(), next = null;
     D.videos.forEach(function (v) {
@@ -1524,33 +1649,128 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
   });
   video.addEventListener("error", function () {
     showMsg("This browser can't play " + (current ? current.name : "the video") + ". Dashcams often record " +
-      "in HEVC (H.265): open this page in Safari, or in Chrome or Edge on a computer that supports HEVC.");
+      "in HEVC (H.265): open this page in Safari, or in Chrome or Edge on a computer that supports HEVC, or make " +
+      "the page again with --share, which saves videos any browser can play.");
+  });
+  video.addEventListener("loadedmetadata", function () {
+    if (video.videoWidth) video.style.aspectRatio = video.videoWidth + " / " + video.videoHeight;
   });
 
-  var camNames = [];
-  D.videos.forEach(function (v) { if (camNames.indexOf(v.camera) < 0) camNames.push(v.camera); });
-  camNames.forEach(function (c) {
-    var b = document.createElement("button");
-    b.textContent = c.charAt(0).toUpperCase() + c.slice(1);
-    b.dataset.cam = c;
-    b.onclick = function () { var s = now(), playing = !video.paused; cam = c; seek(s, playing); };
-    $("cams").appendChild(b);
-  });
-  function markCams() {
-    Array.prototype.forEach.call($("cams").children, function (b) { b.setAttribute("aria-pressed", b.dataset.cam === cam); });
+  function syncPip(force) {
+    var other = otherCam(), s = now(), v = both && !pipBroken && other ? videoFor(other, s) : null;
+    if (!v) { pip.style.display = "none"; if (!pip.paused) pip.pause(); return; }
+    pip.style.display = "block";
+    if (pipCurrent !== v) {
+      pipCurrent = v;
+      pip.src = v.src;
+      pip.addEventListener("loadedmetadata", function () { syncPip(true); }, { once: true });
+      return;
+    }
+    if (pip.readyState < 1) return;
+    var target = toOffset(v, s);
+    if (target === null) return;
+    pip.playbackRate = video.playbackRate;
+    if (force || Math.abs(pip.currentTime - target) > 0.4 + 0.15 * video.playbackRate) pip.currentTime = target;
+    if (video.paused && !pip.paused) pip.pause();
+    if (!video.paused && pip.paused) pip.play().catch(function () {});
   }
+  pip.addEventListener("error", function () { pipBroken = true; pip.style.display = "none"; });
+  pip.addEventListener("click", function () { switchTo(otherCam()); });
+
+  function button(parent, label, title, onclick) {
+    var b = document.createElement("button");
+    b.textContent = label;
+    if (title) b.title = title;
+    b.onclick = onclick;
+    parent.appendChild(b);
+    return b;
+  }
+  camNames.forEach(function (c) {
+    button($("cams"), c.charAt(0).toUpperCase() + c.slice(1), "Show the " + c + " camera (C)",
+           function () { switchTo(c); }).dataset.cam = c;
+  });
+  var bothButton = camNames.length > 1 ? button($("cams"), "Both", "Show the other camera in the corner (B)",
+    function () { both = !both; syncPip(true); markButtons(); }) : null;
   if (camNames.length < 2) $("cams").style.display = "none";
+  RATES.forEach(function (r, i) {
+    button($("rates"), r + "×", "Play at " + r + "x speed (" + (i + 1) + ")", function () { setRate(r); }).dataset.rate = r;
+  });
+  function setRate(r) { video.defaultPlaybackRate = r; video.playbackRate = r; syncPip(true); markButtons(); }
+  var gauges = true;
+  var gaugeButton = button($("view"), "Gauges", "Show the speedometer and G-force meter on the video (G)", function () {
+    gauges = !gauges; $("screen").classList.toggle("nohud", !gauges); markButtons(); });
+  function fullScreen() {            // the video with the other camera and the gauges, not the video alone
+    var el = $("screen"), d = document;
+    if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+    else if (el.requestFullscreen || el.webkitRequestFullscreen) (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+  }
+  button($("view"), "Full screen", "The video, the other camera and the gauges, full screen (F)", fullScreen);
+  video.addEventListener("ratechange", markButtons);
+  function markButtons() {
+    Array.prototype.forEach.call($("cams").children, function (b) {
+      b.setAttribute("aria-pressed", b === bothButton ? both : b.dataset.cam === cam);
+    });
+    Array.prototype.forEach.call($("rates").children, function (b) {
+      b.setAttribute("aria-pressed", +b.dataset.rate === video.playbackRate);
+    });
+    if (gaugeButton) gaugeButton.setAttribute("aria-pressed", gauges);
+  }
 
   // ---------------------------------------------------------------- map
   var map = null, marker = null, svgMarker = null, project = null;
+  // Esri's tiles work from a page opened as a file. OpenStreetMap's own servers refuse those (their policy wants
+  // a website address), so they're offered only when the page is on a website.
+  var OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  function esri(path, native, attr) {
+    var o = { maxNativeZoom: native, maxZoom: 19 };
+    if (attr) o.attribution = "Tiles &copy; Esri &mdash; " + attr;
+    return L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/" + path + "/MapServer/tile/{z}/{y}/{x}", o);
+  }
+  var BASES = [                        // [name, make() -> [layer to add, tile layer to watch for errors]]
+    ["Dark", function () { var t = esri("Canvas/World_Dark_Gray_Base", 16, "Esri, HERE, Garmin, " + OSM);
+      return [L.layerGroup([t, esri("Canvas/World_Dark_Gray_Reference", 16)]), t]; }],
+    ["Streets", function () { var t = esri("World_Street_Map", 19, "Esri, HERE, Garmin, USGS, " + OSM +
+      ", and the GIS User Community"); return [t, t]; }],
+    ["Satellite", function () { var t = esri("World_Imagery", 19, "Esri, Maxar, Earthstar Geographics, and the GIS " +
+      "User Community"); return [t, t]; }]
+  ];
+  if (/^https?:$/.test(location.protocol))
+    BASES.push(["OpenStreetMap", function () {
+      var t = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: OSM });
+      return [t, t]; }]);
+  function mapNote(text) { var n = $("mapnote"); n.textContent = text; n.style.display = text ? "block" : "none"; }
   if (window.L && D.tiles && P.length) {
     map = L.map("map", { zoomControl: true, attributionControl: true });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+    var layers = {}, order = [], saved = null;
+    try { saved = localStorage.getItem("dashcam-replay-map"); } catch (e) {}
+    BASES.forEach(function (b) {
+      var made = b[1](), layer = made[0], tiles = made[1];
+      layer.good = 0; layer.bad = 0;
+      tiles.on("tileload", function () { layer.good++; });
+      tiles.on("tileerror", function () {
+        layer.bad++;
+        // A tile server that refuses every tile (offline, or blocked): try the next one.
+        if (!layer.good && layer.bad === 4 && map.hasLayer(layer)) {
+          var next = order.filter(function (l) { return l !== layer && (l.good || !l.bad); })[0];
+          map.removeLayer(layer);
+          if (next) { next.addTo(map); mapNote(""); }
+          else mapNote("The map tiles couldn't load (offline?), so only the route is shown.");
+        }
+      });
+      layers[b[0]] = layer; order.push(layer);
+    });
+    (layers[saved] || order[0]).addTo(map);
+    L.control.layers(layers, null, { position: "topright" }).addTo(map);
+    map.on("baselayerchange", function (e) { try { localStorage.setItem("dashcam-replay-map", e.name); } catch (x) {} });
     var latlngs = segments().map(function (seg) { return seg.map(function (p) { return [p[1], p[2]]; }); });
     L.polyline(latlngs, { color: "#000", weight: 9, opacity: .35 }).addTo(map);
     var line = L.polyline(latlngs, { color: "#ffb300", weight: 5, opacity: .95 }).addTo(map);
     line.on("click", function (e) { seek(P[nearest(e.latlng.lat, e.latlng.lng)][0], !video.paused); });
+    gaps.forEach(function (g) {
+      if (!g.a || !g.b) return;
+      L.polyline([[g.a[1], g.a[2]], [g.b[1], g.b[2]]], { color: "#ffb300", weight: 3, opacity: .9, dashArray: "2 8" })
+        .bindTooltip(gapNote(g)).on("click", function () { seek(g.s0, !video.paused); }).addTo(map);
+    });
     map.fitBounds(line.getBounds(), { padding: [28, 28] });
     D.events.forEach(function (ev) {
       L.circleMarker([ev.lat, ev.lon], { radius: 7, color: "#141619", weight: 2, fillColor: COLORS[ev.kind] || "#fff",
@@ -1568,29 +1788,27 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     var sc = Math.min((W - 80) / Math.max((lo1 - lo0) * k, 1e-6), (H - 80) / Math.max(la1 - la0, 1e-6));
     var ox = (W - (lo1 - lo0) * k * sc) / 2, oy = (H - (la1 - la0) * sc) / 2;
     project = function (lat, lon) { return [ox + (lon - lo0) * k * sc, H - oy - (lat - la0) * sc]; };
-    var svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("class", "route");
-    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    var svg = svgEl("svg", { "class": "route", viewBox: "0 0 " + W + " " + H });
     var d = segments().map(function (seg) {
       return seg.map(function (p, i) { var q = project(p[1], p[2]); return (i ? "L" : "M") + q[0].toFixed(1) + " " + q[1].toFixed(1); }).join("");
     }).join("");
+    var dg = gaps.filter(function (g) { return g.a && g.b; }).map(function (g) {
+      var a = project(g.a[1], g.a[2]), b = project(g.b[1], g.b[2]);
+      return "M" + a[0].toFixed(1) + " " + a[1].toFixed(1) + "L" + b[0].toFixed(1) + " " + b[1].toFixed(1); }).join("");
     svg.innerHTML = '<path d="' + d + '" fill="none" stroke="#000" stroke-opacity=".4" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>' +
-      '<path d="' + d + '" fill="none" stroke="#ffb300" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>';
+      '<path d="' + d + '" fill="none" stroke="#ffb300" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="' + dg + '" fill="none" stroke="#ffb300" stroke-width="3" stroke-dasharray="2 10" stroke-linecap="round"/>';
     D.events.forEach(function (ev) {
-      var q = project(ev.lat, ev.lon), c = document.createElementNS(NS, "circle");
-      c.setAttribute("cx", q[0]); c.setAttribute("cy", q[1]); c.setAttribute("r", 9);
-      c.setAttribute("fill", COLORS[ev.kind] || "#fff"); c.setAttribute("stroke", "#141619"); c.setAttribute("stroke-width", 3);
+      var q = project(ev.lat, ev.lon);
+      var c = svgEl("circle", { cx: q[0], cy: q[1], r: 9, fill: COLORS[ev.kind] || "#fff", stroke: "#141619", "stroke-width": 3 });
       c.style.cursor = "pointer";
-      var t = document.createElementNS(NS, "title"); t.textContent = clock(ev.s) + " " + ev.label; c.appendChild(t);
+      c.appendChild(svgEl("title", {})).textContent = clock(ev.s) + " " + ev.label;
       c.addEventListener("click", function (e) { e.stopPropagation(); seek(ev.s - 5, true); });
       svg.appendChild(c);
     });
-    svgMarker = document.createElementNS(NS, "circle");
-    svgMarker.setAttribute("r", 11); svgMarker.setAttribute("fill", "#ffb300");
-    svgMarker.setAttribute("stroke", "#fff"); svgMarker.setAttribute("stroke-width", 4);
+    svgMarker = svgEl("circle", { r: 11, fill: "#ffb300", stroke: "#fff", "stroke-width": 4 });
     svg.appendChild(svgMarker);
-    var note = document.createElementNS(NS, "text");
-    note.setAttribute("x", 16); note.setAttribute("y", H - 16); note.setAttribute("fill", "#9aa1a9"); note.setAttribute("font-size", 20);
+    var note = svgEl("text", { x: 16, y: H - 16, fill: "#9aa1a9", "font-size": 20 });
     note.textContent = D.tiles ? "Map tiles couldn't load (offline?), so the route is drawn on its own." : "Route (map tiles turned off).";
     svg.appendChild(note);
     svg.addEventListener("click", function (e) {
@@ -1603,35 +1821,181 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
     $("follow").parentNode.style.display = "none";
   }
 
-  // ---------------------------------------------------------------- speed chart
-  var chart = $("chart"), CH = 180, padL = 44, padR = 12, padT = 10, padB = 24, cw = 800;
-  var tMin = P.length ? P[0][0] : 0, tMax = P.length ? P[P.length - 1][0] : 1;
+  // ---------------------------------------------------------------- speedometer
+  var SPMAX = Math.max(60, Math.ceil(((D.max_speed || 0) + 5) / 20) * 20);
+  var SX = 110, SY = 112, SR = 88;
+  function ang(v) { return -120 + 240 * Math.min(1, Math.max(0, v / SPMAX)); }
+  function polar(r, a) { var t = a * Math.PI / 180; return [SX + r * Math.sin(t), SY - r * Math.cos(t)]; }
+  function arc(r, a0, a1) {
+    var p = polar(r, a0), q = polar(r, a1);
+    return "M" + p[0].toFixed(1) + " " + p[1].toFixed(1) + "A" + r + " " + r + " 0 " + (a1 - a0 > 180 ? 1 : 0) +
+           " 1 " + q[0].toFixed(1) + " " + q[1].toFixed(1);
+  }
+  (function drawSpeedo() {
+    var h = '<path d="' + arc(SR, -120, 120) + '" fill="none" stroke="#2c3036" stroke-width="10" stroke-linecap="round"/>' +
+            '<path id="sparc" d="" fill="none" stroke="#ffb300" stroke-width="10" stroke-linecap="round"/>';
+    var label = SPMAX > 160 ? 40 : 20;
+    for (var v = 0; v <= SPMAX; v += 10) {
+      var a = ang(v), o = polar(SR - 9, a), i = polar(SR - (v % label ? 14 : 20), a);
+      h += '<line x1="' + o[0].toFixed(1) + '" y1="' + o[1].toFixed(1) + '" x2="' + i[0].toFixed(1) + '" y2="' + i[1].toFixed(1) +
+           '" stroke="' + (v % label ? "#4a5058" : "#9aa1a9") + '" stroke-width="' + (v % label ? 1.5 : 2) + '"/>';
+      if (!(v % label)) { var t = polar(SR - 32, a);
+        h += '<text x="' + t[0].toFixed(1) + '" y="' + (t[1] + 5).toFixed(1) + '" text-anchor="middle" fill="#c2c7cc" font-size="14">' + v + "</text>"; }
+    }
+    if (D.max_speed) { var m0 = polar(SR + 7, ang(D.max_speed)), m1 = polar(SR - 6, ang(D.max_speed));
+      h += '<line x1="' + m0[0].toFixed(1) + '" y1="' + m0[1].toFixed(1) + '" x2="' + m1[0].toFixed(1) + '" y2="' + m1[1].toFixed(1) +
+           '" stroke="#ff5a4f" stroke-width="3"><title>Top speed: ' + Math.round(D.max_speed) + " km/h</title></line>"; }
+    h += '<g id="needle"><line x1="' + SX + '" y1="' + (SY + 10) + '" x2="' + SX + '" y2="' + (SY - SR + 16) +
+         '" stroke="#ebe8e2" stroke-width="3" stroke-linecap="round"/></g><circle cx="' + SX + '" cy="' + SY + '" r="7" fill="#ebe8e2"/>' +
+         '<text id="spnum" x="' + SX + '" y="' + (SY + 42) + '" text-anchor="middle" fill="#ffffff" font-size="34" font-weight="700">--</text>' +
+         '<text id="spunit" x="' + SX + '" y="' + (SY + 58) + '" text-anchor="middle" fill="#c2c7cc" font-size="13">km/h</text>';
+    $("speedo").innerHTML = h;
+  })();
+  function showSpeed(p) {
+    var ok = p && p.gps, v = ok ? p.v : 0;
+    $("needle").setAttribute("transform", "rotate(" + ang(v).toFixed(1) + " " + SX + " " + SY + ")");
+    $("needle").style.opacity = ok ? 1 : .25;
+    $("sparc").setAttribute("d", ok && v > 0.5 ? arc(SR, -120, ang(v)) : "");
+    $("spnum").textContent = ok ? Math.round(v) : "--";
+    $("spunit").textContent = p && !p.gps ? "no GPS signal" : "km/h";
+  }
+
+  // ---------------------------------------------------------------- G-force meter (a friction circle)
+  var peakG = 0;
+  P.forEach(function (p) { if (p[5] != null) peakG = Math.max(peakG, Math.abs(p[5])); if (p[6] != null) peakG = Math.max(peakG, Math.abs(p[6])); });
+  var GM = Math.min(1.5, Math.max(0.5, Math.ceil(peakG * 4) / 4)), GX = 110, GY = 110, GR = 84;
+  function gxy(gl, gt) {               // braking up, accelerating down, turning left left, turning right right
+    var x = (gt || 0) / GM, y = (gl || 0) / GM, n = Math.sqrt(x * x + y * y);
+    if (n > 1) { x /= n; y /= n; }
+    return [GX + x * GR, GY + y * GR];
+  }
+  (function drawG() {
+    var h = "";
+    for (var g = 0.25; g <= GM + 1e-9; g += 0.25) {
+      var r = g / GM * GR;
+      h += '<circle cx="' + GX + '" cy="' + GY + '" r="' + r.toFixed(1) + '" fill="none" stroke="' + (g === GM ? "#4a5058" : "#2c3036") + '"/>' +
+           '<text x="' + (GX + 3) + '" y="' + (GY - r + 12).toFixed(1) + '" fill="#8a9199" font-size="11">' + g.toFixed(2) + "</text>";
+    }
+    h += '<line x1="' + (GX - GR) + '" x2="' + (GX + GR) + '" y1="' + GY + '" y2="' + GY + '" stroke="#2c3036"/>' +
+         '<line y1="' + (GY - GR) + '" y2="' + (GY + GR) + '" x1="' + GX + '" x2="' + GX + '" stroke="#2c3036"/>' +
+         '<text x="' + GX + '" y="14" text-anchor="middle" fill="#c2c7cc" font-size="14">braking</text>' +
+         '<text x="' + GX + '" y="218" text-anchor="middle" fill="#c2c7cc" font-size="14">accelerating</text>' +
+         '<text x="2" y="' + (GY - 7) + '" fill="#c2c7cc" font-size="14">left</text>' +
+         '<text x="218" y="' + (GY - 7) + '" text-anchor="end" fill="#c2c7cc" font-size="14">right</text>' +
+         '<path id="gtrail" fill="none" stroke="#ffb300" stroke-opacity=".45" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>' +
+         '<circle id="gdot" r="8" fill="#ffb300" stroke="#fff" stroke-width="2"/>';
+    $("gmeter").innerHTML = h;
+  })();
+  function showG(s, p) {
+    var d = "", i = index(s - 10), j = 0;
+    for (; i < P.length && P[i][0] <= s; i++) {
+      if (P[i][5] == null) continue;
+      if (j && P[i][0] - P[i - 1][0] > GAP) j = 0;
+      var q = gxy(P[i][5], P[i][6]);
+      d += (j++ ? "L" : "M") + q[0].toFixed(1) + " " + q[1].toFixed(1);
+    }
+    var ok = p && p.gps && p.gl != null, dot = $("gdot");
+    if (ok) { var c = gxy(p.gl, p.gt); d += (j ? "L" : "M") + c[0].toFixed(1) + " " + c[1].toFixed(1);
+      dot.setAttribute("cx", c[0].toFixed(1)); dot.setAttribute("cy", c[1].toFixed(1)); }
+    dot.style.display = ok ? "" : "none";
+    $("gtrail").setAttribute("d", d);
+    var words = [];
+    if (ok) {
+      if (Math.abs(p.gl) >= 0.05) words.push(gtext(p.gl) + (p.gl < 0 ? " braking" : " accelerating"));
+      if (Math.abs(p.gt) >= 0.05) words.push(gtext(p.gt) + " turning " + (p.gt < 0 ? "left" : "right"));
+    }
+    $("gread").textContent = !p ? "" : !p.gps ? "no GPS signal" : p.gl == null ? "--" : words.join(", ") || "steady";
+  }
+
+  // ---------------------------------------------------------------- records for this drive
+  (function records() {
+    var top = null, brake = null, acc = null, turn = null, stopped = 0, moving = 0, dist = 0;
+    for (var i = 0; i < P.length; i++) {
+      var p = P[i];
+      if (!top || p[3] > top[3]) top = p;
+      if (p[5] != null && (!brake || p[5] < brake[5])) brake = p;
+      if (p[5] != null && (!acc || p[5] > acc[5])) acc = p;
+      if (p[6] != null && (!turn || Math.abs(p[6]) > Math.abs(turn[6]))) turn = p;
+      if (i) { var step = P[i][0] - P[i - 1][0];
+        if (step <= GAP) { if (p[3] < 3) stopped += step; else { moving += step; dist += step * p[3] / 3600; } } }
+    }
+    var rows = [];
+    if (top) rows.push(["Top speed", Math.round(top[3]) + " km/h", top[0]]);
+    if (brake && brake[5] < -0.05) rows.push(["Hardest braking", gtext(brake[5]), brake[0]]);
+    if (acc && acc[5] > 0.05) rows.push(["Hardest acceleration", gtext(acc[5]), acc[0]]);
+    if (turn && Math.abs(turn[6]) > 0.05) rows.push(["Sharpest turn", gtext(turn[6]) + (turn[6] < 0 ? " left" : " right"), turn[0]]);
+    if (moving > 60) rows.push(["Average while moving", Math.round(dist / moving * 3600) + " km/h", null]);
+    if (stopped >= 30) rows.push(["Stopped", dur(stopped), null]);
+    var lost = gaps.reduce(function (t, g) { return t + g.s1 - g.s0; }, 0);
+    if (gaps.length) rows.push(["No GPS signal", dur(lost) + (gaps.length > 1 ? " in " + gaps.length + " stretches" : ""), gaps[0].s0]);
+    rows.forEach(function (r) {
+      var li = document.createElement("li"), el = document.createElement(r[2] === null ? "div" : "button");
+      el.innerHTML = '<span class="k"></span><span class="v"></span><span class="t"></span>';
+      el.children[0].textContent = r[0];
+      el.children[1].textContent = r[1];
+      el.children[2].textContent = r[2] === null ? "" : clock(r[2]);
+      if (r[2] !== null) { el.title = "Jump to " + clock(r[2]); el.onclick = function () { seek(Math.max(tMin, r[2] - 5), true); }; }
+      li.appendChild(el); $("records").appendChild(li);
+    });
+    if (!rows.length) $("records").innerHTML = "<li style='color:var(--muted)'>No GPS track for this drive.</li>";
+  })();
+
+  // ---------------------------------------------------------------- chart: speed or G-force over time
+  var chart = $("chart"), CH = 180, padL = 44, padR = 12, padT = 10, padB = 24, cw = 800, mode = "speed";
   var vMax = Math.max(20, Math.ceil(Math.max.apply(null, P.map(function (p) { return p[3]; }).concat([0])) / 20) * 20);
+  var gRange = Math.max(0.25, Math.ceil(peakG * 4) / 4);
+  function yLo() { return mode === "speed" ? 0 : -gRange; }
+  function yHi() { return mode === "speed" ? vMax : gRange; }
   function cx(s) { return padL + (s - tMin) / Math.max(1, tMax - tMin) * (cw - padL - padR); }
-  function cy(v) { return padT + (1 - v / vMax) * (CH - padT - padB); }
+  function cy(v) { return padT + (yHi() - v) / (yHi() - yLo()) * (CH - padT - padB); }
+  function pathOf(seg, col) {        // a line through the points that have this value
+    var d = "", pen = false;
+    seg.forEach(function (p) {
+      if (p[col] == null) { pen = false; return; }
+      d += (pen ? "L" : "M") + cx(p[0]).toFixed(1) + " " + cy(p[col]).toFixed(1); pen = true;
+    });
+    return d;
+  }
+  [["speed", "Speed"], ["g", "G-force"]].forEach(function (t) {
+    button($("tabs"), t[1], "", function () { mode = t[0]; drawChart(); }).dataset.mode = t[0];
+  });
   var playhead, hover;
   function drawChart() {
+    Array.prototype.forEach.call($("tabs").children, function (b) { b.setAttribute("aria-pressed", b.dataset.mode === mode); });
+    $("legend").innerHTML = mode === "speed" ? "" :
+      '<span><i style="background:#5aa9ff"></i>accelerating up, braking down</span>' +
+      '<span><i style="background:#c77dff"></i>turning right up, left down</span>';
     cw = Math.max(320, Math.round(chart.getBoundingClientRect().width) || 800);
     chart.setAttribute("viewBox", "0 0 " + cw + " " + CH);
-    var h = "";
-    var step = vMax <= 60 ? 20 : vMax <= 140 ? 40 : 50;
-    for (var v = 0; v <= vMax; v += step)
-      h += '<line x1="' + padL + '" x2="' + (cw - padR) + '" y1="' + cy(v) + '" y2="' + cy(v) + '" stroke="#2c3036"/>' +
-           '<text x="' + (padL - 6) + '" y="' + (cy(v) + 4) + '" text-anchor="end">' + v + "</text>";
+    var h = '<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+            '<line y2="6" stroke="#9aa1a9" stroke-opacity=".25" stroke-width="3"/></pattern></defs>';
+    var step = mode === "g" ? (gRange <= 0.5 ? 0.25 : 0.5) : vMax <= 60 ? 20 : vMax <= 140 ? 40 : 50;
+    for (var v = yLo(); v <= yHi() + 1e-9; v += step)
+      h += '<line x1="' + padL + '" x2="' + (cw - padR) + '" y1="' + cy(v) + '" y2="' + cy(v) + '" stroke="' +
+           (Math.abs(v) < 1e-9 && mode === "g" ? "#4a5058" : "#2c3036") + '"/>' +
+           '<text x="' + (padL - 6) + '" y="' + (cy(v) + 4) + '" text-anchor="end">' + (mode === "g" ? v.toFixed(2) : v) + "</text>";
     var span = tMax - tMin, steps = [30, 60, 120, 300, 600, 900, 1800, 3600, 7200], ts = steps[steps.length - 1];
     for (var i = 0; i < steps.length; i++) if (span / steps[i] <= Math.max(3, cw / 110)) { ts = steps[i]; break; }
     for (var s = Math.ceil((base + tMin) / ts) * ts - base; s <= tMax; s += ts)
       h += '<line x1="' + cx(s) + '" x2="' + cx(s) + '" y1="' + padT + '" y2="' + (CH - padB) + '" stroke="#24282d"/>' +
            '<text x="' + cx(s) + '" y="' + (CH - 6) + '" text-anchor="middle">' + clock(s).slice(0, ts < 60 ? 8 : 5) + "</text>";
-    var line = "", area = "";
+    gaps.forEach(function (g) {
+      var x0 = cx(g.s0), x1 = cx(g.s1);
+      h += '<rect x="' + x0.toFixed(1) + '" y="' + padT + '" width="' + (x1 - x0).toFixed(1) + '" height="' + (CH - padT - padB) +
+           '" fill="url(#hatch)"><title>' + gapNote(g) + "</title></rect>";
+      if (x1 - x0 > 46) h += '<text x="' + ((x0 + x1) / 2).toFixed(1) + '" y="' + (CH - padB - 6) + '" text-anchor="middle">no GPS</text>';
+    });
     segments().forEach(function (seg) {
       if (!seg.length) return;
-      var d = seg.map(function (p, j) { return (j ? "L" : "M") + cx(p[0]).toFixed(1) + " " + cy(p[3]).toFixed(1); }).join("");
-      line += d;
-      area += d + "L" + cx(seg[seg.length - 1][0]).toFixed(1) + " " + cy(0) + "L" + cx(seg[0][0]).toFixed(1) + " " + cy(0) + "Z";
+      if (mode === "speed") {
+        var d = pathOf(seg, 3);
+        h += '<path d="' + d + "L" + cx(seg[seg.length - 1][0]).toFixed(1) + " " + cy(0) + "L" + cx(seg[0][0]).toFixed(1) + " " +
+             cy(0) + 'Z" fill="#ffb300" fill-opacity=".12"/><path d="' + d + '" fill="none" stroke="#ffb300" stroke-width="2" stroke-linejoin="round"/>';
+      } else {
+        h += '<path d="' + pathOf(seg, 6) + '" fill="none" stroke="#c77dff" stroke-width="1.6" stroke-linejoin="round"/>' +
+             '<path d="' + pathOf(seg, 5) + '" fill="none" stroke="#5aa9ff" stroke-width="1.6" stroke-linejoin="round"/>';
+      }
     });
-    h += '<path d="' + area + '" fill="#ffb300" fill-opacity=".12"/>' +
-         '<path d="' + line + '" fill="none" stroke="#ffb300" stroke-width="2" stroke-linejoin="round"/>';
     D.events.forEach(function (ev, n) {
       var x = cx(ev.s), c = COLORS[ev.kind] || "#fff";
       h += '<g class="ev" data-n="' + n + '" style="cursor:pointer"><line x1="' + x + '" x2="' + x + '" y1="' + padT +
@@ -1655,10 +2019,13 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
   }
   chart.addEventListener("click", function (e) { seek(chartTime(e), !video.paused); });
   chart.addEventListener("mousemove", function (e) {
-    var s = chartTime(e), p = at(s), x = cx(s);
+    var s = chartTime(e), p = at(s), x = cx(s), txt = clock(s);
+    if (p && !p.gps) txt += "  no GPS";
+    else if (p && mode === "speed") txt += "  " + Math.round(p.v) + " km/h";
+    else if (p && p.gl != null) txt += "  forward " + p.gl.toFixed(2) + " g, sideways " + (p.gt || 0).toFixed(2) + " g";
     hover[0].setAttribute("x1", x); hover[0].setAttribute("x2", x); hover[0].setAttribute("visibility", "visible");
-    hover[1].textContent = clock(s) + (p ? "  " + Math.round(p[3]) + " km/h" : "");
-    hover[1].setAttribute("x", x + (x > cw - 150 ? -8 : 8)); hover[1].setAttribute("text-anchor", x > cw - 150 ? "end" : "start");
+    hover[1].textContent = txt;
+    hover[1].setAttribute("x", x + (x > cw - 260 ? -8 : 8)); hover[1].setAttribute("text-anchor", x > cw - 260 ? "end" : "start");
     hover[1].setAttribute("visibility", "visible");
   });
   chart.addEventListener("mouseleave", function () { hover.forEach(function (n) { n.setAttribute("visibility", "hidden"); }); });
@@ -1681,24 +2048,50 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
   function update(sForce) {
     var s = typeof sForce === "number" ? sForce : now(), p = at(s);
     $("clock").textContent = clock(s);
-    $("speed").textContent = p ? Math.round(p[3]) + " km/h" : "-- km/h";
-    $("heading").textContent = p ? Math.round(p[4]) + "° " + compass(p[4]) : "";
+    $("speed").textContent = !p ? "-- km/h" : p.gps ? Math.round(p.v) + " km/h" : "no GPS";
+    $("heading").textContent = p && p.gps ? Math.round(p.h) + "° " + compass(p.h) : "";
     if (p && marker) {
-      marker.setLatLng([p[1], p[2]]);
+      marker.setLatLng([p.lat, p.lon]);
+      marker.setStyle({ fillOpacity: p.gps ? 1 : 0.3 });
       if ($("follow").checked && !map.getBounds().pad(-0.15).contains(marker.getLatLng())) map.panTo(marker.getLatLng());
     }
-    if (p && svgMarker) { var q = project(p[1], p[2]); svgMarker.setAttribute("cx", q[0]); svgMarker.setAttribute("cy", q[1]); }
+    if (p && svgMarker) { var q = project(p.lat, p.lon); svgMarker.setAttribute("cx", q[0]); svgMarker.setAttribute("cy", q[1]);
+      svgMarker.setAttribute("fill-opacity", p.gps ? 1 : 0.3); }
     if (playhead) { var x = cx(Math.min(tMax, Math.max(tMin, s))); playhead.setAttribute("x1", x); playhead.setAttribute("x2", x); }
+    showSpeed(p);
+    showG(s, p);
   }
-  function loop() { update(); if (!video.paused && !video.ended) requestAnimationFrame(loop); }
-  video.addEventListener("play", function () { requestAnimationFrame(loop); });
-  video.addEventListener("seeked", function () { update(); });
+  var lastSync = 0;
+  function loop(t) {
+    update();
+    if (t - lastSync > 300) { lastSync = t; syncPip(false); }
+    if (!video.paused && !video.ended) requestAnimationFrame(loop);
+  }
+  video.addEventListener("play", function () { syncPip(true); requestAnimationFrame(loop); });
+  video.addEventListener("pause", function () { syncPip(true); });
+  video.addEventListener("seeked", function () { update(); syncPip(true); });
   video.addEventListener("timeupdate", function () { if (video.paused) update(); });
+
+  document.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (e.metaKey || e.ctrlKey || e.altKey || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    var k = e.key, s = now(), handled = true;
+    if (k === " " && tag !== "BUTTON") { if (video.paused) video.play().catch(function () {}); else video.pause(); }
+    else if (k === "ArrowLeft" || k === "ArrowRight")
+      seek(Math.min(tMax, Math.max(tMin, s + (k === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 30 : 5))), !video.paused);
+    else if (k === "c" || k === "C") switchTo(otherCam());
+    else if ((k === "b" || k === "B") && bothButton) bothButton.click();
+    else if (k === "g" || k === "G") gaugeButton.click();
+    else if (k === "f" || k === "F") fullScreen();
+    else if (k >= "1" && k <= String(RATES.length)) setRate(RATES[+k - 1]);
+    else handled = false;
+    if (handled) e.preventDefault();
+  }, true);
 
   drawChart();
   if (D.videos.length) load(D.videos[0], 0, false);
   else showMsg("No video was found for this drive.");
-  markCams();
+  markButtons();
 })();
 </script>
 </body>
@@ -1706,11 +2099,12 @@ footer { color:var(--muted); padding:0 22px 22px; font-size:12px; }
 """
 
 
-def write_replay(path: Path, trip: Trip, points: Sequence[GpsPoint], videos: Sequence[Tuple[str, Path, Timeline]],
-                 manoeuvres: Sequence[Manoeuvre], emergencies: Sequence[Clip], tiles: bool) -> None:
+def write_replay(path: Path, title: str, start: dt.datetime, duration: float, points: Sequence[GpsPoint],
+                 videos: Sequence[Tuple[str, Path, Timeline]], manoeuvres: Sequence[Manoeuvre],
+                 emergencies: Sequence[Clip], tiles: bool) -> None:
     from html import escape
     from urllib.parse import quote
-    t0 = min([trip.start] + [p.time for p in points[:1]])
+    t0 = min([start] + [p.time for p in points[:1]])
 
     def rel(t: dt.datetime) -> float:
         return round((t - t0).total_seconds(), 2)
@@ -1728,15 +2122,18 @@ def write_replay(path: Path, trip: Trip, points: Sequence[GpsPoint], videos: Seq
         events.append({"s": rel(c.trigger), "kind": "emergency clip", "label": "Emergency clip (the camera's G-sensor "
                        "or button)", "lat": lat, "lon": lon, "note": c.path.name})
     events.sort(key=lambda e: e["s"])
-    title = f"Drive {trip.start:%d %b %Y, %H:%M}-{trip.end:%H:%M}"
+    forces = point_forces(points)
+    end = start + dt.timedelta(seconds=duration)
     data = {
         "title": title,
+        "when": f"{start:%d %b %Y, %H:%M}-{end:%H:%M}",
         "t0": t0.isoformat(sep=" ", timespec="seconds"),
-        "duration": round(trip.duration, 1),
+        "duration": round(duration, 1),
         "distance_km": round(track_distance_km(points), 2),
         "max_speed": max((p.speed_kmh for p in points), default=0),
         "tiles": tiles,
-        "points": [[rel(p.time), round(p.lat, 6), round(p.lon, 6), p.speed_kmh, p.heading] for p in points],
+        "points": [[rel(p.time), round(p.lat, 6), round(p.lon, 6), p.speed_kmh, p.heading] + list(g or (None, None))
+                   for p, g in zip(points, forces)],
         "videos": [{"camera": cam, "name": f.name, "src": quote(f.name),
                     "timeline": [[round(off, 3), rel(start), round(d, 3)] for off, start, d in tl]}
                    for cam, f, tl in videos],
@@ -2411,31 +2808,36 @@ def cmd_trips(args) -> int:
 
 
 def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
-               points: Optional[Sequence[GpsPoint]]) -> Tuple[List[Tuple[Path, Timeline]], int]:
+               points: Optional[Sequence[GpsPoint]], ws: Optional[dt.datetime] = None,
+               we: Optional[dt.datetime] = None, share: bool = False) -> Tuple[List[Tuple[Path, Timeline]], int]:
     """Join one camera's footage of a drive losslessly: one file, or one per part where the format changes.
     Normal clips are joined whole; where an emergency clip fills a hole, the part of it that's missing
     is cut out (from a keyframe) and joined in. Files that already exist are kept.
-    `points`: GPS track to add as a telemetry subtitle track. Returns ([(video, timeline)], failures)."""
-    pieces = coverage(t.camera_clips(cam))
+    `points`: GPS track to add as a telemetry subtitle track. `ws`/`we`: only this part of the drive.
+    `share`: re-encode as H.264 for any browser instead (no audio, GPS track or metadata; see encode_share).
+    Returns ([(video, timeline)], failures)."""
+    pieces = coverage(t.camera_clips(cam), ws, we)
     made: List[Tuple[Path, Timeline]] = []
     failures = 0
     if not pieces:
         return made, 0
     runs: List[Pieces] = []
     for pc in pieces:
-        if runs and runs[-1][-1][0].compat_key(not mute) == pc[0].compat_key(not mute):
+        if runs and (share or runs[-1][-1][0].compat_key(not mute) == pc[0].compat_key(not mute)):
             runs[-1].append(pc)
         else:
             runs.append([pc])
     first = next(c for c, _, _ in pieces)
+    stamp = "%Y-%m-%d_%H-%M-%S" if ws or we else "%Y-%m-%d_%H-%M"
     for k, run in enumerate(runs):
         rs = run[0][0].start + dt.timedelta(seconds=run[0][1])
         re_ = run[-1][0].start + dt.timedelta(seconds=run[-1][2])
         suffix = f"_part{k + 1}" if len(runs) > 1 else ""
-        name = f"{rs:%Y-%m-%d_%H-%M}_to_{re_:%H-%M}_{cam}{suffix}{first.path.suffix.lower()}"
+        ext = ".mp4" if share else first.path.suffix.lower()
+        name = f"{rs.strftime(stamp)}_to_{re_.strftime(stamp[9:])}_{cam}{suffix}{'_share' if share else ''}{ext}"
         out = out_dir / name
-        whole = [t0 < 0.05 and t1 > c.duration - 0.05 for c, t0, t1 in run]
-        starts = [0.0 if w else keyframe_before(c, t0) for (c, t0, _), w in zip(run, whole)]
+        whole = [not share and t0 < 0.05 and t1 > c.duration - 0.05 for c, t0, t1 in run]
+        starts = [t0 if share else 0.0 if w else keyframe_before(c, t0) for (c, t0, _), w in zip(run, whole)]
         if out.exists():
             timeline, offset = [], 0.0
             for (c, _, t1), kf, w in zip(run, starts, whole):
@@ -2445,9 +2847,9 @@ def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
             info(f"  skip  {name} (already exists)")
             made.append((out, timeline))
             continue
-        cut = sum(1 for w in whole if not w)
-        info(f"  joining {len(run)} clip(s)" + (f", {cut} of them emergency footage filling a gap" if cut else "") +
-             f" -> {name} ...")
+        cut = sum(1 for c, _, _ in run if c.kind != "normal")
+        info(f"  {'encoding' if share else 'joining'} {len(run)} clip(s)" +
+             (f", {cut} of them emergency footage filling a gap" if cut else "") + f" -> {name} ...")
         with tempfile.TemporaryDirectory(dir=out_dir, prefix=".join-") as td:
             parts, timeline, offset, ok = [], [], 0.0, True
             for i, ((c, t0, t1), kf, w) in enumerate(zip(run, starts, whole)):
@@ -2455,16 +2857,17 @@ def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
                     parts.append(c.path)
                     d = c.duration
                 else:
-                    part = Path(td) / f"piece{i:04d}{first.path.suffix.lower()}"
-                    ok = cut_piece(c, t0, t1, part, mute, pad=0.0)
+                    part = Path(td) / f"piece{i:04d}{ext}"
+                    ok = encode_share(c, t0, t1, part) if share else cut_piece(c, t0, t1, part, mute, pad=0.0)
                     if not ok:
                         break
                     parts.append(part)
                     d = media_duration(part)
                 timeline.append((offset, c.start + dt.timedelta(seconds=kf), d))
                 offset += d
-            srt = telemetry_srt(timeline, points) if points and ok else ""
-            ok = ok and concat_files(parts, run[0][0], out, mute, offset, srt=srt or None)
+            srt = telemetry_srt(timeline, points) if points and ok and not share else ""
+            ok = ok and concat_files(parts, None if share else run[0][0], out, mute or share, offset,
+                                     srt=srt or None, faststart=share)
         if ok:
             ts = re_.timestamp()
             os.utime(out, (ts, ts))
@@ -2476,6 +2879,7 @@ def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
     if len(runs) > 1:
         info(f"  note: {cam} camera changed format during drive {t.index}, so it was saved in {len(runs)} parts")
     return made, failures
+
 
 def cmd_moment(args) -> int:
     require_ffmpeg()
@@ -2995,35 +3399,60 @@ def cmd_replay(args) -> int:
     require_ffmpeg()
     paths = [Path(p).expanduser() for p in args.paths]
     clips, _ = scan(paths)
+    lo = parse_when(args.start, clips) if args.start else None
+    hi = parse_when(args.end, clips) if args.end else None
+    if lo and hi and hi <= lo:
+        die("--to must be after --from")
     trips = group_trips(clips, args.gap, ("normal",))
     if args.drive:
         trips = [t for t in trips if t.index in args.drive]
-    with_gps = [(t, trip_gps(t)) for t in trips]
-    with_gps = [(t, pts) for t, pts in with_gps if pts]
-    if not with_gps:
-        info("No drives with a GPS track found. The replay page needs normal recordings from a camera that saves "
-             "GPS in its videos (70mai is supported).")
-        return 1
+    trips = [t for t in trips if (lo is None or t.end > lo) and (hi is None or t.start < hi)]
+    hide = dt.timedelta(minutes=max(0.0, args.hide_ends or 0.0))
     out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "trips"))
     cams = None if args.camera == "all" else [args.camera]
-    failures = 0
-    for t, pts in with_gps:
-        info(f"Drive {t.index}: {t.label()} ({human_dur(t.duration)})")
+    failures = made_pages = 0
+    for t in trips:
+        ws = max([t.start + hide] + ([lo] if lo else []))
+        we = min([t.end - hide] + ([hi] if hi else []))
+        if (we - ws).total_seconds() < 2:
+            info(f"Drive {t.index}: {t.label()} is too short to replay after trimming it")
+            continue
+        whole = ws == t.start and we == t.end
+        pts = [p for p in trip_gps(t) if ws <= p.time <= we]
+        if not pts:
+            info(f"Drive {t.index}: {t.label()} has no GPS track" + ("" if whole else " in that time") + ", skipped")
+            continue
+        info(f"Drive {t.index}: {t.label()} ({human_dur(t.duration)})" +
+             ("" if whole else f", from {ws:%H:%M:%S} to {we:%H:%M:%S}"))
         videos = []
         for cam in (cams or t.cameras):
-            made, f = join_drive(t, cam, out_dir, False, pts)
+            made, f = join_drive(t, cam, out_dir, args.share, pts, None if whole else ws, None if whole else we,
+                                 share=args.share)
             failures += f
             videos += [(cam, path, tl) for path, tl in made]
         found, _ = find_manoeuvres(pts)
         mark_saved(found, clips)
-        groups = [g for g in group_events(clips) if t.start <= g[0].trigger <= t.end]
-        page = out_dir / f"{t.start:%Y-%m-%d_%H-%M}_to_{t.end:%H-%M}_replay.html"
-        write_replay(page, t, pts, videos, found, [g[0] for g in groups], tiles=not args.no_map)
+        groups = [g for g in group_events(clips) if ws <= g[0].trigger <= we]
+        stem = f"{t.start:%Y-%m-%d_%H-%M}_to_{t.end:%H-%M}" if whole else f"{ws:%Y-%m-%d_%H-%M-%S}_to_{we:%H-%M-%S}"
+        page = out_dir / f"{stem}_replay{'_share' if args.share else ''}.html"
+        title = args.title or f"Drive {ws:%d %b %Y, %H:%M}-{we:%H:%M}"
+        write_replay(page, title, ws, (we - ws).total_seconds(), pts, videos, found, [g[0] for g in groups],
+                     tiles=not args.no_map)
+        made_pages += 1
         info(f"  page  {page}")
         info(f"        {len(pts)} GPS points, {len(found)} near-miss moment(s), {len(groups)} emergency clip(s)")
-    info("\nOpen the .html file in a browser (Safari plays HEVC dashcam video best). Keep it in the same folder as "
-         "the videos. " + ("The map uses OpenStreetMap tiles, so it needs the internet; without it the route is drawn "
-                           "on its own." if not args.no_map else "Map tiles are off: the route is drawn on its own."))
+    if not made_pages:
+        info("No drives with a GPS track found" + (" in that time" if lo or hi else "") + ". The replay page needs "
+             "normal recordings from a camera that saves GPS in its videos (70mai is supported).")
+        return 1
+    if args.share:
+        info("\nThe page and its videos play in any browser. The videos have no audio, GPS track or metadata, but the "
+             "page itself shows the route: publish it only if you're happy for people to see where you drove.")
+    else:
+        info("\nOpen the .html file in a browser (Safari plays HEVC dashcam video best; --share makes videos any "
+             "browser plays). Keep it in the same folder as the videos.")
+    info("The map loads tiles from Esri, so it needs the internet; without it the route is drawn on its own."
+         if not args.no_map else "Map tiles are off: the route is drawn on its own.")
     return 1 if failures else 0
 
 
@@ -3407,8 +3836,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--drive", type=int, nargs="+", help="only these drives (numbers from: trips --list)")
     sp.add_argument("--camera", default="all", choices=["all", "front", "rear", "interior", "unknown"])
     sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
+    sp.add_argument("--from", dest="start", help='only from this time, e.g. "2026-11-19 16:58" (and only the drives then)')
+    sp.add_argument("--to", dest="end", help="only up to this time")
+    sp.add_argument("--title", help='a title for the page, e.g. "Coastal road at night" (default: "Drive" and the '
+                                     'date and time, which are shown under any title)')
+    sp.add_argument("--hide-ends", type=float, metavar="MIN",
+                    help="leave out the first and last MIN minutes of each drive, so the page doesn't show where it "
+                         "starts and ends (your home, for example)")
+    sp.add_argument("--share", action="store_true",
+                    help="make videos any browser can play (H.264, at most 720p) with no audio, GPS track or metadata, "
+                         "for putting the page online")
     sp.add_argument("--no-map", action="store_true",
-                    help="don't load OpenStreetMap tiles (works offline; the route is drawn on its own)")
+                    help="don't load online map tiles (works offline; the route is drawn on its own)")
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/trips, next to the joined videos)")
     sp.set_defaults(func=cmd_replay)
 
