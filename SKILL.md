@@ -1,0 +1,130 @@
+---
+name: dashcam-toolkit
+description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import and back up an SD card with verified copies, join the short clips into one video per drive, cut out the moment something happened, list and collect emergency (G-sensor) clips, build an evidence pack for insurance or police with a report, GPS location and checksums, read the hidden GPS track (speed, route, GPX), make a drive log with distance and speed, and strip audio, GPS and metadata (optionally blur the speed/location stamp) before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or wants to remove the audio or in-car conversation from car videos, even if they don't name the skill. All edits are lossless unless the stamp is blurred.
+compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). No Python packages needed.
+---
+
+# Dashcam toolkit
+
+One command-line tool, `scripts/dashcam.py` (in the same folder as this SKILL.md file), covers the common dashcam jobs.
+
+- **It is lossless.** It uses ffmpeg stream copy for joining, cutting and stripping, so the picture stays exactly what the camera recorded. Joining 3 clips (1.4 GB) takes about 2 seconds.
+- **It decodes the camera's hidden GPS track.** This gives speed, heading and route without the maker's app.
+- **It never changes the original files** unless the user explicitly asks for that.
+
+Use the script rather than writing ffmpeg commands by hand. It knows each camera's file naming, clip timing, emergency-clip pre-roll and GPS format, and it checks every output.
+
+```bash
+DASHCAM="<folder containing this SKILL.md>/scripts/dashcam.py"
+python3 "$DASHCAM" <command> [options]        # on Windows: py "%DASHCAM%" ...
+```
+
+Run it with `python3`, as shown: some skill installers drop the executable bit.
+
+## Workflow
+
+1. **Check the setup:** `python3 "$DASHCAM" doctor`. If ffmpeg is missing, tell the user and ask before installing it, because it changes their system:
+
+   | System | Command |
+   |---|---|
+   | macOS | `brew install ffmpeg` |
+   | Ubuntu / Debian | `sudo apt install ffmpeg` |
+   | Fedora | `sudo dnf install ffmpeg` (RPM Fusion) |
+   | Windows | `winget install Gyan.FFmpeg` |
+
+   Commands that need a password (`sudo`, installing Homebrew) are for the user to run in their own terminal. Wait for them, then run `doctor` again.
+
+2. **Scan first:** `python3 "$DASHCAM" scan <folder>`. It prints:
+   - the camera brand and cameras (front, rear, interior);
+   - normal, emergency and parking clips;
+   - the drives found;
+   - whether GPS and audio are present;
+   - where the times come from.
+
+   Add `--clips` for the full list. This tells you what the user has before you promise anything. For example, rear cameras usually have no GPS, and emergency-only folders have no drives.
+
+3. **Do the task** with the matching command below.
+
+4. **Report back:**
+   - what was made and where (full paths);
+   - sizes;
+   - anything the tool warned about, such as a gap in the recording, no GPS, or a missing camera.
+
+   For drives and moments, include the speed and place the tool printed. People usually want to know "how fast was I going".
+
+## Which command
+
+| The user wants to... | Command |
+|---|---|
+| Copy an SD card to the computer / back it up / free the card | `import CARD LIBRARY` (add `--move` only if they want the card emptied) |
+| Watch a whole drive as one video instead of 3-minute pieces | `trips FOLDER` |
+| Get the bit where something happened ("the guy who cut me off at 5:40") | `moment FOLDER --at "2026-11-19 17:40:12"` |
+| See what the G-sensor / emergency button saved | `events FOLDER` (`--collect` to copy them out) |
+| Send footage to insurance, police or a lawyer | `pack FOLDER --at "..." --note "..." --zip` |
+| Know where and how far they drove, speeds, a GPX for maps | `log FOLDER` (and `trips` writes one `.gpx` per drive) |
+| Share or post a clip without the in-car audio, GPS or metadata | `privacy FILE_OR_FOLDER` (add `--blur-stamp` to hide the on-screen speed/location) |
+| Just remove the sound from dashcam (or any) videos | `privacy FOLDER` (lossless; `--replace` overwrites the originals) |
+
+Every command takes one or more files or folders, searched recursively. Run `python3 "$DASHCAM" <command> --help` for all options, or read `references/commands.md`.
+
+## Times
+
+- **All times are the dashcam's clock, in local time, as shown on the picture's stamp.** When the user reads a time off the video, pass it straight to `--at`. No timezone conversion is needed.
+- **`--at` takes several forms:** `"2026-11-19 16:56:11"`, `"2026-11-19 16:56"`, or just `"16:56:11"` when all the footage is from one day. If the footage spans several days and no date is given, the tool refuses and asks for the date. Don't guess the date.
+- **If the user describes an event but doesn't give a time,** look for it:
+  - in the `events` list (the emergency button and the G-sensor mark the moment);
+  - in `scan --clips`;
+  - by grabbing a few frames from the likely clip (`ffmpeg -ss 60 -i CLIP -frames:v 1 frame.jpg`) and reading the stamp.
+
+  Then confirm the moment with the user before building an evidence pack.
+- **Where the times come from:** for most cameras, the file name. For 70mai emergency clips, the name is the trigger moment and the recording starts about 5.5 seconds earlier. The tool accounts for this. Details: `references/formats.md`.
+
+## Guardrails
+
+- **The originals are evidence.**
+  - Every command writes new files. By default they go into `dashcam-output/<task>/` next to the footage; `--out DIR` sends them elsewhere.
+  - Later scans skip that folder, so outputs never get mistaken for footage.
+  - Don't edit, rename or re-encode the camera's files.
+- **Only two options change or remove originals:**
+  - `privacy --replace` overwrites the camera's files.
+  - `import --move` deletes each file from the card after its copy is verified.
+
+  Use either only when the user has clearly asked for it. If they haven't, ask. Overwriting removes the audio and the GPS track for good.
+- **Footage is personal data.** Speech, location and plates are all in it.
+  - Never upload it anywhere.
+  - Before the user shares footage publicly, suggest `privacy`.
+  - The on-screen stamp shows speed and coordinates, so suggest `--blur-stamp` when the location matters.
+- **For incidents, keep a clean chain of evidence.** `pack` copies the untouched originals into `originals/` with SHA-256 checksums and writes a `report.md`. See `references/evidence.md` before making one. It covers what to say to the user and what the report claims and doesn't claim.
+- **Don't run several heavy commands at once on the same SD card.** Cards are slow. On folders of many GB, run commands in the background and wait for them to finish rather than polling.
+- **Disk space:**
+  - `trips`, `import` and `events --collect` need about as much free space as the footage they copy. Check `df -h` first on big jobs; `import` checks this itself.
+  - `moment` and `pack` clips are small.
+
+## Lossless, and the one exception
+
+- **Lossless (stream copy):**
+  - Joining and cutting (`trips`, `moment`, `pack`) keep every video packet bit-for-bit identical to the camera's.
+  - `privacy` without blur is also lossless.
+  - Cuts start on a keyframe. Dashcams write one every second, so a cut can begin up to a second before the requested time.
+- **Re-encoded:** only `privacy --blur-stamp`. It uses the hardware encoder on a Mac and x265/x264 elsewhere, at the source bitrate. Say so when you use it.
+- **Joined files drop the hidden GPS track.** ffmpeg can't copy it. `trips` saves each drive's route as a `.gpx` file instead, and the on-screen stamp stays in the picture.
+
+## Cameras
+
+- **70mai:** verified on real footage, including the GPS track.
+- **Viofo, BlackVue, Nextbase:** file naming is supported, and the folder names `Front`/`Back`/`Event`/`Parking` and similar are understood.
+- **Any other camera:** treated generically, with times taken from the file name, the video's metadata, or the file's modified time.
+
+If a camera isn't recognised, or its times look wrong, see `references/formats.md`.
+
+## Not built in yet
+
+These are listed in the repo's TODO.md: timelapse, side-by-side front and rear, compressing for WhatsApp/email, a route map image, number-plate blurring, and search by place or speed.
+
+For these, use ffmpeg directly. `scan --json` gives every clip's path, start/end time and camera to build on. Keep the same rules: work on copies, and say when something is re-encoded.
+
+## References
+
+- `references/commands.md`: every command, its options, and exactly what it writes.
+- `references/evidence.md`: incident packs for insurance and police (what to tell the user, how checksums work).
+- `references/formats.md`: camera file naming, folder layouts, clip timing, the 70mai GPS format, and how to add a camera.

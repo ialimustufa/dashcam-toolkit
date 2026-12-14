@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.9", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; else brew install ffmpeg; fi
+      - run: python scripts/dashcam.py doctor
+      - run: python -m unittest discover -s tests -v
+      - name: Installer
+        run: |
+          bash -n install.sh
+          mkdir -p "$RUNNER_TEMP/home/.codex"
+          HOME="$RUNNER_TEMP/home" bash install.sh
+          python "$RUNNER_TEMP/home/.agents/skills/dashcam-toolkit/scripts/dashcam.py" --version
