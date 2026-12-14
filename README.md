@@ -7,12 +7,15 @@ dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, Ope
 [![Release](https://img.shields.io/github/v/release/ialimustufa/dashcam-toolkit)](https://github.com/ialimustufa/dashcam-toolkit/releases)
 [![Tests](https://github.com/ialimustufa/dashcam-toolkit/actions/workflows/test.yml/badge.svg)](https://github.com/ialimustufa/dashcam-toolkit/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/github/license/ialimustufa/dashcam-toolkit)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-ialimustufa.github.io-f5b301)](https://ialimustufa.github.io/dashcam-toolkit/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-blue)](https://agentskills.io)
 
 - **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds.
 - **Reads the hidden GPS track.** You get speed, heading and route without the maker's app, and drives are exported as GPX for Google Earth, Strava or any map tool.
 - **Your originals are never changed** unless you explicitly ask. Every copy is checksum-verified.
 - **One file, no dependencies.** It needs only Python 3.8+ and ffmpeg.
+
+**Documentation: [ialimustufa.github.io/dashcam-toolkit](https://ialimustufa.github.io/dashcam-toolkit/)**
 
 ## Quick start
 
@@ -196,6 +199,7 @@ references/               command reference, evidence-pack guide, camera formats
 tests/test_dashcam.py     end-to-end tests on generated footage (no real footage needed)
 install.sh                one-line installer for 17 AI agents
 TODO.md                   roadmap
+docs/, mkdocs.yml         the documentation site
 ```
 
 Run the tests with `python3 -m unittest discover -s tests -v`. They build small fake SD cards with ffmpeg, including a fake 70mai GPS track, and run every command on them.

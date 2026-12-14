@@ -1,0 +1,115 @@
+site_name: dashcam-toolkit
+site_url: https://ialimustufa.github.io/dashcam-toolkit/
+site_description: >-
+  Turn a dashcam's SD card into something useful: whole drives, the exact moment something happened,
+  evidence packs, GPS routes and speed, and clips that are safe to share. Lossless, local, and works
+  with Claude Code, Codex, Cursor and other AI agents.
+repo_url: https://github.com/ialimustufa/dashcam-toolkit
+repo_name: ialimustufa/dashcam-toolkit
+edit_uri: edit/main/docs/
+copyright: dashcam-toolkit is MIT licensed
+exclude_docs: |
+  requirements.txt
+
+validation:
+  links:
+    anchors: warn
+
+theme:
+  name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  font:
+    text: Inter
+    code: JetBrains Mono
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to system preference
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.instant
+    - navigation.tracking
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+    - content.action.edit
+    - toc.follow
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/ialimustufa/dashcam-toolkit
+      name: dashcam-toolkit on GitHub
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.snippets:
+      base_path: [!relative $config_dir]
+      check_paths: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Install: getting-started/install.md
+      - First steps: getting-started/first-steps.md
+      - Using it with an AI agent: getting-started/agents.md
+  - Guides:
+      - Back up an SD card: guides/import.md
+      - Watch whole drives: guides/trips.md
+      - Find a moment: guides/moment.md
+      - Emergency clips: guides/events.md
+      - Evidence pack for an incident: guides/evidence-pack.md
+      - Drive log and GPS routes: guides/drive-log.md
+      - Share footage privately: guides/privacy.md
+  - Reference:
+      - Command line: reference/cli.md
+      - How it works: reference/how-it-works.md
+      - Camera formats: reference/cameras.md
+      - Development: reference/development.md
+  - FAQ: faq.md
+  - Roadmap: roadmap.md

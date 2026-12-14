@@ -26,3 +26,4 @@ Version 1.0 covers the core jobs: import, trips, moment, events, evidence packs,
 - [ ] **place names**: reverse geocoding for the report and log (a street and town instead of coordinates). This needs an online service, so it must be opt-in.
 - [ ] **exact cuts**: frame-accurate cut points, by re-encoding only the first second.
 - [ ] Windows: test natively, not just under WSL.
+- [ ] Move the docs site from Material for MkDocs to its successor, Zensical, before Material's end of life (May 2027).

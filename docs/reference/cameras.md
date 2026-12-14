@@ -1,0 +1,1 @@
+--8<-- "references/formats.md"
