@@ -10,7 +10,7 @@ hide:
 
 # Your dashcam footage, <span>finally useful.</span>
 
-Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, evidence packs for your insurer, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
+Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, a short film of a road trip, evidence packs for your insurer, a health check for the card, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
 
 [Get started](getting-started/install.md){ .md-button .md-button--primary }
 [See the guides](guides/trips.md){ .md-button }
@@ -53,6 +53,14 @@ Whole drives with your speed on screen, the moment something happened (even if y
     A page per drive: the video, a dot moving along your route, and a speed chart, in sync. Click the map or the chart to jump the video there.
 
     [:octicons-arrow-right-24: Replay a drive](guides/replay.md)
+
+-   :material-filmstrip:{ .lg .middle } **A film of the trip**
+
+    ---
+
+    A two-minute film of a drive or a whole road trip: a timelapse, the best moments at normal speed, music if you like, and the route drawn at the end.
+
+    [:octicons-arrow-right-24: Make a road-trip film](guides/film.md)
 
 </div>
 
@@ -116,6 +124,14 @@ Whole drives with your speed on screen, the moment something happened (even if y
 
     [:octicons-arrow-right-24: Share privately](guides/privacy.md)
 
+-   :material-heart-pulse:{ .lg .middle } **Card health**
+
+    ---
+
+    Gaps in the recording, damaged clips and a wrong clock, found before you need the footage, plus how many hours your card holds.
+
+    [:octicons-arrow-right-24: Check a card's health](guides/health.md)
+
 -   :material-robot-outline:{ .lg .middle } **Built for AI agents**
 
     ---
@@ -151,7 +167,7 @@ python3 scripts/dashcam.py moment ~/Desktop/dash-cam --at "2026-11-19 16:57:05"
 
 ## Why it's different
 
-**It doesn't re-encode.** Joining and cutting copy the camera's compressed video as it is, so the picture is identical, down to the bit, and a 9-minute drive is joined in about 2 seconds. The tests prove it by comparing video packet checksums.
+**It doesn't re-encode.** Joining and cutting copy the camera's compressed video as it is, so the picture is identical, down to the bit, and a 9-minute drive is joined in about 2 seconds. The tests prove it by comparing video packet checksums. Only the road-trip film and a blurred stamp make new pictures.
 
 **It reads what the maker's app reads.** Many dashcams hide a GPS track inside each file. dashcam-toolkit decodes it, so you get speed, heading and route without the maker's app: as subtitles in your videos, on a map replay, and as GPX for Google Earth, Strava or any map.
 

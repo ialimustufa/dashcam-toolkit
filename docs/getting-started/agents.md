@@ -19,7 +19,9 @@ You can also call it by name: `/dashcam-toolkit` in Claude Code, or `$dashcam-to
 | *"How far did I drive, and what was my top speed?"* | `log ~/Dashcam` |
 | *"Remove the audio before I post this"* | `privacy clip.mp4` |
 | *"Blur the speed and location on the video"* | `privacy clip.mp4 --blur-stamp` |
-| *"Make a timelapse of my road trip"* | Not built in yet: the agent uses ffmpeg directly, guided by the skill |
+| *"Make a 2-minute film of the road trip"* | `sheet` to find the best bits, then `film ~/Dashcam --title "..." --keep "..."` |
+| *"Is my dashcam card OK?"* | `health /Volumes/SDCARD` |
+| *"Put the front and rear side by side"* | Not built in yet: the agent uses ffmpeg directly, guided by the skill |
 
 ## What the agent does
 

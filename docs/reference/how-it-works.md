@@ -73,6 +73,14 @@ Windows over the threshold are grouped into moments; a hard stop is widened to t
 
 The page is a single HTML file with the GPS track, the video timelines and the moments embedded as JSON. Each joined video's timeline maps its playback position to the dashcam clock, which is how the map, the chart and both cameras stay in step even across a gap in the recording. The map is [Leaflet](https://leafletjs.com) (loaded from unpkg with an integrity hash) with OpenStreetMap tiles; if it can't load, the page draws the route itself.
 
+## Road-trip film
+
+`film` is the one command that makes new pictures. It plans the film first: the drives minus long stops (from the GPS speed) and minus the `--keep` moments, then a single speed-up so the timelapse fills what's left of `--length`. Each clip's part is rendered separately (three at a time, with hardware decoding on a Mac) as a near-lossless intermediate, then everything is joined and encoded once as H.264. When the speed-up is high enough that one keyframe per film frame is enough (dashcams write one a second, so about 30x), only keyframes are decoded, which is many times faster. The title, date cards and route are drawn by the tool itself with the same pixel font as the contact sheets, so no ffmpeg text support is needed.
+
+## Card health
+
+`health` works from what `scan` already reads (file names, durations, sizes) plus the GPS track. A gap is a hole of more than 2 seconds between one clip's end and the next clip's start from the same camera, within a drive; the GPS speed either side says whether the car was moving. An unreadable clip counts as mid-drive when the next clip from the same camera starts within one clip length of it. The hours a card holds are its size divided by the footage written per hour of driving, measured from the clips. `--deep` decodes every keyframe with ffmpeg and reports any error it prints.
+
 ## Output folders
 
 Results go into `dashcam-output/` next to the footage. A marker file, `.dashcam-output`, is put in it, and scans skip any folder with that marker or that name, so results are never processed as footage, even if you move them.

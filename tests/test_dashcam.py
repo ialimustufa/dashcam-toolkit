@@ -258,6 +258,29 @@ class TestTelemetry(unittest.TestCase):
             self.assertTrue(all(0 <= r < 32 for r in rows), ch)
 
 
+class TestFilmAndHealthHelpers(unittest.TestCase):
+    def test_frame_crop_leaves_out_the_stamp(self):
+        # 4:3 front camera into 16:9: full width, the bottom tenth (stamp) and some sky left out
+        self.assertEqual(dashcam.frame_filter(2592, 1944, 1920, 1080, False), "crop=2592:1458:0:291,scale=1920:1080")
+        # 16:9 rear camera: a slight zoom so the stamp is still left out
+        self.assertEqual(dashcam.frame_filter(1920, 1080, 1920, 1080, False), "crop=1728:972:96:0,scale=1920:1080")
+        self.assertEqual(dashcam.frame_filter(1920, 1080, 1920, 1080, True), "scale=1920:1080")
+
+    def test_long_stops_are_found(self):
+        pts = track([30] * 5 + [0] * 70 + [30] * 5)
+        stops = dashcam.long_stops(pts, 60)
+        t0 = pts[0].time
+        self.assertEqual(stops, [(t0 + dt.timedelta(seconds=8), t0 + dt.timedelta(seconds=71))])
+        self.assertEqual(dashcam.long_stops(track([30] * 5 + [0] * 30 + [30] * 5), 60), [])
+
+    def test_subtract_and_title_text(self):
+        t = dt.datetime(2026, 1, 1, 12, 0, 0)
+        m = lambda s: t + dt.timedelta(seconds=s)
+        self.assertEqual(dashcam.subtract([(m(0), m(100))], (m(40), m(60))), [(m(0), m(40)), (m(60), m(100))])
+        self.assertEqual(dashcam.subtract([(m(0), m(100))], (m(-5), m(10))), [(m(10), m(100))])
+        self.assertEqual(dashcam.drawable("Ali's trip \u2014 Goa! \u2600"), "Ali's trip Goa!")
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
 class TestCommands(unittest.TestCase):
     @classmethod
@@ -475,6 +498,60 @@ class TestCommands(unittest.TestCase):
         r = run("replay", self.card, "--drive", "1", "--no-map", "--out", out)
         self.assertIn("skip", r.stdout)                     # reuses the joined videos
         self.assertNotIn("leaflet.js", page.read_text())
+
+    def test_film(self):
+        out = self.out("film")
+        r = run("film", self.card, "--length", "40", "--title", "Test drive!", "--out", out)
+        film = out / "2026-11-19_test-drive.mp4"
+        self.assertTrue(film.exists(), r.stdout + r.stderr)
+        self.assertIn("2 drive(s)", r.stdout)
+        v = ffprobe_json(film)["streams"]
+        self.assertEqual([s["codec_type"] for s in v], ["video"])
+        self.assertEqual((v[0]["codec_name"], v[0]["height"]), ("h264", 240))
+        self.assertAlmostEqual(v[0]["width"] / v[0]["height"], 16 / 9, places=1)
+        # title 4 s + drive 1 (12 s) + a card for the later drive 2 s + drive 2 (4 s) + route 5 s, all at 1x
+        self.assertAlmostEqual(duration(film), 27, delta=1.0)
+
+        music = self.tmp / "music.wav"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                        str(music)], check=True)
+        r = run("film", self.card, "--drive", "1", "--length", "15", "--keep", "16:54:06+2", "--music", music,
+                "--out", out)
+        self.assertIn("real time", r.stdout)
+        self.assertIn("will be longer", r.stderr)
+        film2 = out / "2026-11-19_drive.mp4"
+        self.assertEqual(stream_types(film2), ["video", "audio"])
+        # title 4 + 10 s of drive at 1x (the shortest allowed) + 2 s kept + route 5
+        self.assertAlmostEqual(duration(film2), 21, delta=1.0)
+
+    def test_health(self):
+        card = self.tmp / "health-card"
+        shutil.rmtree(card, ignore_errors=True)
+        shutil.copytree(self.card, card)
+        ok = json.loads(run("health", card, "--json").stdout)
+        self.assertEqual(ok["verdict"], "ok", ok)
+        self.assertEqual(ok["stats"]["clips"], 10)
+
+        front, rear = card / "Normal" / "Front", card / "Normal" / "Back"
+        (front / "NO20261119-165405-000826F.MP4").unlink()                    # a gap while driving
+        (rear / "NO20261119-165405-000826B.MP4").write_bytes(b"\0" * 5000)     # unreadable, mid-drive
+        shutil.copy(card / "Events" / "Front" / "EV20261110-101349-000278F.MP4",
+                    card / "Events" / "Front" / "EV20150101-000012-000279F.MP4")  # clock reset
+        bad = json.loads(run("health", card, "--json", "--card-size", "32").stdout)
+        self.assertEqual(bad["verdict"], "problem")
+        titles = {f["title"]: f for f in bad["findings"]}
+        unreadable = next(f for t, f in titles.items() if "can't be read" in t)
+        self.assertEqual(unreadable["status"], "problem")
+        self.assertIn("middle of a drive", unreadable["details"][0])
+        gaps = next(f for t, f in titles.items() if "gap" in t)
+        self.assertEqual((gaps["status"], len(gaps["details"])), ("problem", 1))   # the rear gap is the bad clip
+        self.assertIn("front camera, 4 s missing, at 36 km/h", gaps["details"][0])
+        clock = next(f for t, f in titles.items() if "clock" in t)
+        self.assertIn("2015-01-01", clock["details"][0])
+        self.assertEqual(bad["stats"]["oldest"][:10], "2026-11-10")
+        self.assertGreater(bad["card"]["hours_of_driving"], 0)
+        text = run("health", card).stdout
+        self.assertIn("Verdict: 3 problem(s)", text)
 
     def assert_checksums(self, folder):
         lines = (folder / "SHA256SUMS").read_text().splitlines()

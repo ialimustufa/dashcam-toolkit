@@ -1,15 +1,15 @@
 # Roadmap
 
-Version 1.1 covers import, trips (with telemetry subtitles), moment, events, evidence packs, privacy, the drive log, near misses, contact sheets for finding a moment by eye, and the drive replay page. These are next, roughly in order. Ideas and sample footage are welcome: open an issue.
+Version 1.2 covers import, trips (with telemetry subtitles), moment, events, evidence packs, privacy, the drive log, near misses, contact sheets for finding a moment by eye, the drive replay page, road-trip films and card health checks. These are next, roughly in order. Ideas and sample footage are welcome: open an issue.
 
 ## Next
 
 - [ ] **cleanup**: find what can go. That means duplicate imports, parking clips with nothing happening, and footage older than N days that isn't an event. The list must be reviewed before anything is deleted.
 - [ ] **search**: find footage by place ("near this address or coordinate"), by speed ("over 80 km/h") or by time of day, using the GPS track.
 - [ ] **share**: compress a clip for WhatsApp, email or social media (size or length target), optionally with `privacy` applied.
-- [ ] **timelapse**: a whole drive sped up 8x, 16x or 32x, so a 40-minute drive becomes a 2-minute video.
 - [ ] **dual-view**: front and rear side by side or picture-in-picture, in sync.
 - [ ] **route-map**: a picture (PNG) of a drive's route, coloured by speed, for reports and sharing. The replay page already shows the route on an interactive map.
+- [ ] **film captions**: the speed, place or date drawn on the film's timelapse, and a picture-in-picture rear view.
 - [ ] **gps-export**: GPX, KML or CSV straight from clips, without joining anything, and a speed graph.
 
 ## Cameras

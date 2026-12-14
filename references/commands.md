@@ -192,3 +192,40 @@ Options:
 - `--camera`: default all.
 - `--no-map`: don't load the online map (private and offline).
 - `--gap MIN`, `--out DIR` (use the same `--out` as `trips` if you gave one there).
+
+## film PATHS
+
+One short film, `dashcam-output/films/<date>_<title>.mp4`: a title card, the drives as a timelapse, the `--keep` moments in real time, a date card before each drive that starts 30 minutes or more after the last, and the route drawn at the end, coloured by speed.
+- **The speed-up** is chosen so the film comes out at `--length` seconds (title 4 s and route 5 s included) and is printed, e.g. "timelapse at 14x". Stops of a minute or more are left out first. Above about 30x only keyframes are decoded (dashcams write one a second), which is much faster.
+- **Re-encoded:** H.264 High, 30 fps, CRF 22 capped at 8 Mb/s, `+faststart`. Up to 1080 lines high; from a 4:3 camera the 16:9 frame keeps the road and loses sky.
+- **The stamp is left out** by default (the bottom tenth of the picture, where the time, speed and position are printed). The route drawing has no map and no coordinates.
+- **No sound** unless `--music` is given: the file is looped, faded in and out, and cut to the film's length.
+- **Re-running** makes a new file (`-2`, `-3`, ...) instead of skipping, since the options may have changed.
+
+Options:
+- `--drive N [N ...]`, `--from TIME`, `--to TIME`: what to include (default: all the drives).
+- `--length SECONDS`: default 120. If the kept moments leave less than 10 s for the drive itself, the film runs longer and says so.
+- `--keep "TIME[+SECONDS]"`: play this moment in real time, `SECONDS` long (default 15). Repeat for more. A time without a date is read against the drives being filmed.
+- `--title TEXT`: default "Road trip" (several days) or "Drive". Letters, digits and simple punctuation; other characters are dropped.
+- `--music FILE`: any audio file ffmpeg reads.
+- `--camera`: default front, or the only one.
+- `--frame 16:9|full`: `full` keeps the camera's whole picture and its stamp.
+- `--keep-stops`: don't leave out stops.
+- `--gap MIN`, `--out DIR`.
+
+## health PATHS
+
+Reads a card or folder and prints findings marked `[ok]`, `[check]` or `[PROBLEM]`, then a verdict. Exits 0 either way.
+- **Unreadable clips:** a problem when one sits in the middle of a drive (the next clip starts right after it); a check when it's the last before the camera stopped (usually the power was cut while saving).
+- **Gaps during drives:** more than 2 s missing between clips of the same camera, less than `--gap` minutes apart, with the GPS speed either side. A problem when moving (5 km/h or more). Gaps explained by an unreadable clip aren't counted twice.
+- **A camera that recorded less than the others** during a drive (under 90%).
+- **Clips cut short** mid-drive (under 90% of that camera's usual length, with a clip right after).
+- **Clock:** dates before 2016 or more than a day in the future; the time going back more than 10 minutes between clips numbered close together; overlapping clips; times taken from files' modified dates.
+- **Emergency clips:** a check when there are more than 6 per hour of driving.
+- **Space:** GB per hour of driving for each camera; with the card's size (read from the card itself when `PATH` is on a removable volume, or `--card-size`), the hours of driving it holds before looping. Oldest footage, ignoring wrong dates.
+
+Options:
+- `--deep`: also decode every keyframe of every clip (3 at a time) and report the ones ffmpeg finds damaged.
+- `--card-size GB`: the card's size, for a copy on the computer.
+- `--json`: `findings` (status, title, details), `stats`, `card` and `verdict` (`ok`, `check` or `problem`).
+- `--gap MIN`.

@@ -198,3 +198,40 @@ A web page per drive with the video, a map and a speed chart in sync, next to th
 | `--no-map` | Don't load OpenStreetMap; draw the route on its own. |
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/trips`. |
+
+## film
+
+```text
+film PATHS [--drive N ...] [--from TIME] [--to TIME] [--length SECONDS] [--keep TIME[+SECONDS] ...]
+           [--title TEXT] [--music FILE] [--camera CAM] [--frame 16:9|full] [--keep-stops] [--gap MIN] [--out DIR]
+```
+
+One short film: a title card, the drives as a timelapse, chosen moments in real time, a date card before a later drive, and the route drawn at the end. Re-encoded as H.264. [Guide](../guides/film.md)
+
+| Option | |
+|---|---|
+| `--drive N ...`, `--from`, `--to` | What to include. Default: all the drives. |
+| `--length SECONDS` | Default 120, title and route included. |
+| `--keep TIME[+SECONDS]` | Play this moment in real time (default 15 s). Repeat for more. |
+| `--title TEXT` | Default "Road trip" (several days) or "Drive". |
+| `--music FILE` | Looped under the film and faded out. |
+| `--camera` | Default front, or the only one. |
+| `--frame` | `16:9` (default) leaves out the camera's stamp; `full` keeps the whole picture. |
+| `--keep-stops` | Don't leave out stops of a minute or more. |
+| `--gap MIN` | Default 5. |
+| `--out DIR` | Default `dashcam-output/films`. |
+
+## health
+
+```text
+health PATHS [--deep] [--card-size GB] [--gap MIN] [--json]
+```
+
+Checks a card or a copy of one: unreadable clips, gaps while driving, clips cut short, the clock and emergency clips, plus space per hour and how many hours the card holds. Read-only. [Guide](../guides/health.md)
+
+| Option | |
+|---|---|
+| `--deep` | Also decode every keyframe to find damaged video. |
+| `--card-size GB` | The card's size, when checking a copy on the computer. |
+| `--gap MIN` | Default 5. |
+| `--json` | Findings, stats, card and verdict as JSON. |
