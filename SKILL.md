@@ -142,8 +142,8 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 | Check | What it means |
 |---|---|
 | Clips that can't be read | Usually the last clip before the power was cut (normal). In the middle of a drive, it's a card problem. |
-| Gaps in the recording during a drive | Missing footage between clips, with the speed at the time. Gaps while moving are the worrying kind. |
-| Clips cut short mid-drive | The camera stopped a clip early and started a new one: often a slow card. |
+| Gaps in the recording while driving | Missing footage between clips, with the speed at the time. Three or more point to the card. Pauses while stopped are listed separately as fine (engine off). |
+| Clips cut short mid-drive | The camera stopped a clip early and started a new one straight away: often a slow card. Clips cut short by an emergency clip (70mai) aren't counted. |
 | The camera's clock | Dates before 2016 or in the future, or the clock jumping back: the clock was reset (often after the battery ran flat). |
 | Emergency clips | How many, and whether the G-sensor is so sensitive that they're filling the card. |
 
@@ -185,6 +185,7 @@ It also says how much space an hour of driving takes, how many hours the card ho
   - `film`, which is H.264 at about 7 Mb/s, made for watching and sharing.
 
   Say so when you use either.
+- **Emergency clips fill gaps in joined drives.** 70mai cameras stop the normal recording while they save an emergency clip, leaving about 24 s missing from `Normal/` each time. `trips`, `replay` and `film` cut the missing part out of the emergency clip and join it in (up to a second repeats at the join). The output says "N of them emergency footage filling a gap".
 - **Joined files can't keep the hidden GPS track** (ffmpeg can't copy it). Instead, `trips` and `moment` add the speed, heading and position as a subtitle track, once a second; turn on subtitles in the player to see it. The video itself is untouched. `--no-telemetry` leaves the track out, and `trips` also saves each drive's route as a `.gpx` file.
 
 ## Cameras

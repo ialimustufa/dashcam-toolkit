@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts", ".avi"}
 OUTPUT_DIR_NAME = "dashcam-output"   # default output folder; never scanned as footage
@@ -281,7 +281,8 @@ FOLDER_CAMERA = {"front": "front", "f": "front", "back": "rear", "rear": "rear",
 # 70mai emergency clips are named after the moment the camera was triggered; the recording
 # starts 5-6 seconds earlier (measured against the on-screen clock of real 70mai footage).
 # 5.5 s puts the start within half a second. File times can't be used instead: SD cards (FAT)
-# store them in 2-second steps.
+# store them in 2-second steps. Normal clips start 0.2-1.2 s after their name time (also measured),
+# so times in this toolkit are good to about a second.
 EVENT_PREROLL_70MAI = 5.5
 
 
@@ -661,6 +662,11 @@ class Trip:
 
 
 def group_trips(clips: Sequence[Clip], gap_min: float, kinds: Sequence[str] = ("normal",)) -> List[Trip]:
+    """Drives: runs of `kinds` clips with less than gap_min minutes between them.
+
+    Emergency and parking clips that fill a hole in a drive's recording are added to it. Many cameras
+    (70mai among them) stop the normal recording while they save an emergency clip, so without them a
+    drive would skip the very moments the G-sensor caught."""
     pool = sorted((c for c in clips if c.kind in kinds), key=lambda c: c.start)
     trips: List[List[Clip]] = []
     current_end: Optional[dt.datetime] = None
@@ -670,7 +676,29 @@ def group_trips(clips: Sequence[Clip], gap_min: float, kinds: Sequence[str] = ("
             current_end = c.end
         trips[-1].append(c)
         current_end = max(current_end, c.end)
+    extra = [c for c in clips if c.kind not in kinds]
+    for t in trips:
+        t += fillers(t, extra)
     return [Trip(i + 1, t) for i, t in enumerate(trips)]
+
+
+def fillers(drive: Sequence[Clip], extra: Sequence[Clip], reach: float = 2.0) -> List[Clip]:
+    """The clips in `extra` that add at least a second of footage a drive's own clips don't have, for a
+    camera of the drive, inside it or carrying straight on from its start or end (within `reach` s)."""
+    found: List[Clip] = []
+    for cam in {c.camera for c in drive}:
+        mine = [c for c in drive if c.camera == cam]
+        lo = min(c.start for c in mine) - dt.timedelta(seconds=reach)
+        hi = max(c.end for c in mine) + dt.timedelta(seconds=reach)
+        spans = [(c.start, c.end) for c in mine]
+        for e in sorted((c for c in extra if c.camera == cam and c.end > lo and c.start < hi), key=lambda c: c.start):
+            free = [(e.start, e.end)]
+            for sp in spans:
+                free = subtract(free, sp)
+            if sum((b - a).total_seconds() for a, b in free) >= 1.0:
+                found.append(e)
+                spans.append((e.start, e.end))
+    return found
 
 
 def trip_gps(trip: Trip) -> List[GpsPoint]:
@@ -852,10 +880,10 @@ def concat_files(parts: Sequence[Path], ref: Clip, out: Path, mute: bool, expect
             tmp_out.unlink()
 
 
-def cut_piece(clip: Clip, t0: float, t1: float, out: Path, mute: bool) -> bool:
-    """Lossless cut. Starts at the keyframe at or before t0 (dashcams: every ~1 s)."""
+def cut_piece(clip: Clip, t0: float, t1: float, out: Path, mute: bool, pad: float = 1.0) -> bool:
+    """Lossless cut. Starts at the keyframe at or before t0 (dashcams: every ~1 s); `pad` extra seconds at the end."""
     maps = ["-map", "0:v:0"] + ([] if mute else ["-map", "0:a:0?"])
-    length = min(t1 - t0 + 1.0, clip.duration - t0)
+    length = min(t1 - t0 + pad, clip.duration - t0)
     ok, err = run_ffmpeg(["-ss", f"{t0:.3f}", "-i", str(clip.path), "-t", f"{length:.3f}"] + maps +
                          ["-c", "copy", "-avoid_negative_ts", "make_zero"] + hevc_tag(clip, out) + [str(out)])
     if not ok:
@@ -863,32 +891,43 @@ def cut_piece(clip: Clip, t0: float, t1: float, out: Path, mute: bool) -> bool:
     return ok
 
 
+Pieces = List[Tuple["Clip", float, float]]
+
+
+def coverage(clips: Sequence[Clip], ws: Optional[dt.datetime] = None, we: Optional[dt.datetime] = None) -> Pieces:
+    """One camera's footage between ws and we (default: all of it) as non-overlapping (clip, from, to)
+    pieces in time order. Normal recording is used whole; emergency and parking clips only fill what it
+    lacks (on 70mai cameras the normal recording stops while an emergency clip is saved)."""
+    rank = {"normal": 0, "event": 1, "parking": 2}
+    pieces = []
+    for c in clips:
+        t0 = 0.0 if ws is None else max(0.0, (ws - c.start).total_seconds())
+        t1 = c.duration if we is None else min(c.duration, (we - c.start).total_seconds())
+        if t1 - t0 >= 0.5:
+            pieces.append((c, t0, t1))
+    pieces.sort(key=lambda x: (rank.get(x[0].kind, 3), x[0].start + dt.timedelta(seconds=x[1])))
+    chosen: Pieces = []
+    spans: List[Tuple[dt.datetime, dt.datetime]] = []
+    for c, t0, t1 in pieces:
+        free = [(c.start + dt.timedelta(seconds=t0), c.start + dt.timedelta(seconds=t1))]
+        for sp in spans:
+            free = subtract(free, sp)
+        least = 0.5 if c.kind == "normal" else 1.0       # not worth cutting a sliver out of an emergency clip
+        for a, b in free:
+            if (b - a).total_seconds() >= least:
+                chosen.append((c, (a - c.start).total_seconds(), (b - c.start).total_seconds()))
+                spans.append((a, b))
+    chosen.sort(key=lambda x: x[0].start + dt.timedelta(seconds=x[1]))
+    return chosen
+
+
 def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out: Path,
                    mute: bool) -> Tuple[bool, float, List[Clip], Timeline]:
     """Cut [ws, we] out of one camera's clips (joining across clip boundaries).
     Returns (ok, seconds covered, source clips used, timeline of the result)."""
-    pieces = []
-    rank = {"normal": 0, "event": 1, "parking": 2}
-    for c in clips:
-        t0 = max(0.0, (ws - c.start).total_seconds())
-        t1 = min(c.duration, (we - c.start).total_seconds())
-        if t1 - t0 >= 0.5:
-            pieces.append((c, t0, t1))
-    # In time order; where normal and emergency footage start together, prefer normal recording.
-    pieces.sort(key=lambda x: (x[0].start + dt.timedelta(seconds=x[1]), rank.get(x[0].kind, 3)))
-    if not pieces:
+    chosen = coverage(clips, ws, we)
+    if not chosen:
         return False, 0.0, [], []
-    # Drop pieces that overlap an earlier one (e.g. an emergency clip covering normal footage).
-    chosen, covered_until = [], None
-    for c, t0, t1 in pieces:
-        abs0 = c.start + dt.timedelta(seconds=t0)
-        abs1 = c.start + dt.timedelta(seconds=t1)
-        if covered_until and abs1 <= covered_until:
-            continue
-        if covered_until and abs0 < covered_until:
-            t0 += (covered_until - abs0).total_seconds()
-        chosen.append((c, t0, t1))
-        covered_until = c.start + dt.timedelta(seconds=t1)
     covered = sum(t1 - t0 for _, t0, t1 in chosen)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
@@ -1798,13 +1837,13 @@ class Piece:
     out: Path
 
 
-def footage_pieces(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, factor: float, out_dir: Path,
+def footage_pieces(cover: Pieces, ws: dt.datetime, we: dt.datetime, factor: float, out_dir: Path,
                    tag: str) -> List[Piece]:
-    """The parts of each clip between ws and we, to be sped up `factor` times."""
+    """The parts of the footage (from coverage()) between ws and we, to be sped up `factor` times."""
     pieces = []
-    for k, c in enumerate(sorted(clips, key=lambda c: c.start)):
-        t0 = max(0.0, (ws - c.start).total_seconds())
-        t1 = min(c.duration, (we - c.start).total_seconds())
+    for k, (c, p0, p1) in enumerate(cover):
+        t0 = max(p0, (ws - c.start).total_seconds())
+        t1 = min(p1, (we - c.start).total_seconds())
         if t1 - t0 >= max(0.2, factor / FILM_FPS):
             pieces.append(Piece(c, t0, t1, factor, out_dir / f"{tag}_{k:04d}.mp4"))
     return pieces
@@ -1813,7 +1852,8 @@ def footage_pieces(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, fact
 def render_piece(piece: Piece, vf: str, gop: float) -> bool:
     keyframes = piece.factor >= FILM_FPS * gop * 1.05   # keyframes alone give a frame for every film frame
     hw = hwaccel_args()
-    tail = (["-skip_frame", "nokey"] if keyframes else []) + [
+    # -discard makes ffmpeg read only the keyframes from the file (5x less to read from an SD card)
+    tail = (["-discard:v", "nokey", "-skip_frame", "nokey"] if keyframes else []) + [
         "-ss", f"{piece.t0:.3f}", "-t", f"{piece.t1 - piece.t0:.3f}", "-i", str(piece.clip.path), "-an",
         "-map", "0:v:0", "-vf", f"setpts=(PTS-STARTPTS)/{piece.factor:.4f},fps={FILM_FPS},{vf},format=yuv420p"
     ] + film_encoder(False) + [str(piece.out)]
@@ -1974,7 +2014,8 @@ def card_volume(path: Path) -> Optional[Path]:
 def deep_check(clip: Clip) -> str:
     """Decode every keyframe; returns ffmpeg's first error, or "" if the clip decodes cleanly."""
     r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error"] + hwaccel_args() +
-                       ["-skip_frame", "nokey", "-i", str(clip.path), "-map", "0:v:0", "-f", "null", "-"],
+                       ["-discard:v", "nokey", "-skip_frame", "nokey", "-i", str(clip.path), "-map", "0:v:0",
+                        "-f", "null", "-"],
                        capture_output=True, text=True)
     lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
     if r.returncode != 0 and not lines:
@@ -1982,20 +2023,23 @@ def deep_check(clip: Clip) -> str:
     return lines[0] if lines else ""
 
 
-def speed_near(points_by_sec: Dict[dt.datetime, GpsPoint], t: dt.datetime, before: bool) -> Optional[float]:
-    for k in range(0, 4):
-        s = (t - dt.timedelta(seconds=k)) if before else (t + dt.timedelta(seconds=k))
-        p = points_by_sec.get(s.replace(microsecond=0))
-        if p:
-            return p.speed_kmh
-    return None
+def speed_near(clips: Sequence[Clip], t: dt.datetime) -> Optional[float]:
+    """GPS speed within 3 s of t, reading only the clips recorded around then (GPS reads are slow on SD cards)."""
+    near = [c for c in clips if c.start - dt.timedelta(seconds=3) <= t <= c.end + dt.timedelta(seconds=3)]
+    best = None
+    for c in near:
+        for p in read_gps(c) or []:
+            d = abs((p.time - t).total_seconds())
+            if d <= 3 and (best is None or d < best[0]):
+                best = (d, p.speed_kmh)
+    return best[1] if best else None
 
 
 def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float, deep: bool,
                   now: dt.datetime) -> Tuple[List[Finding], dict]:
     findings: List[Finding] = []
     normal = [c for c in clips if c.kind == "normal"]
-    pts = {p.time.replace(microsecond=0): p for p in all_gps(clips)}
+    drives = group_trips(clips, gap_min)          # with the emergency clips that fill their gaps
 
     # 1. Files that can't be read.
     if broken:
@@ -2032,31 +2076,63 @@ def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float,
             findings.append(Finding("ok", "Every keyframe decodes cleanly", []))
 
     # 2. Gaps in the recording while driving, and cameras that recorded less than the others.
-    gaps, moving_gaps, overlaps = [], 0, []
-    for cam in sorted({c.camera for c in normal}, key=lambda k: CAMERA_ORDER.get(k, 9)):
-        mine = sorted((c for c in normal if c.camera == cam), key=lambda c: c.start)
-        for a, b in zip(mine, mine[1:]):
-            gap = (b.start - a.end).total_seconds()
-            unreadable = any(x.camera == cam and x.name_time and
-                             (a.end - x.name_time).total_seconds() <= 5 and x.name_time < b.start for x in broken)
-            if 2.0 < gap <= gap_min * 60 and not unreadable:      # an unreadable clip is reported above
-                v1, v2 = speed_near(pts, a.end, True), speed_near(pts, b.start, False)
-                speeds = [v for v in (v1, v2) if v is not None]
-                moving = bool(speeds) and max(speeds) >= 5
-                moving_gaps += moving
-                where = f", at {max(speeds):.0f} km/h" if speeds else ""
-                gaps.append(f"{fmt_time(a.end)}: {cam} camera, {human_dur(gap)} missing{where} "
-                            f"(between {a.path.name} and {b.path.name})")
-            elif gap < -5:
-                overlaps.append(f"{a.path.name} and {b.path.name} overlap by {human_dur(-gap)}")
-    if gaps:
-        findings.append(Finding("problem" if moving_gaps else "check",
-                                f"{len(gaps)} gap(s) in the recording during a drive" +
-                                (f", {moving_gaps} while moving" if moving_gaps else ""), gaps[:20]))
+    gaps: List[dict] = []
+    overlaps: List[str] = []
+    short: List[str] = []
+    typical = {}
+    for cam in {c.camera for c in normal}:
+        durs = sorted(c.duration for c in normal if c.camera == cam)
+        typical[cam] = durs[len(durs) // 2] if len(durs) >= 3 else None
+    for t in drives:
+        for cam in t.cameras:
+            pieces = coverage(t.camera_clips(cam))
+            for (a, _, a1), (b, b0, _) in zip(pieces, pieces[1:]):
+                a_end = a.start + dt.timedelta(seconds=a1)
+                b_start = b.start + dt.timedelta(seconds=b0)
+                gap = (b_start - a_end).total_seconds()
+                unreadable = any(x.camera == cam and x.name_time and
+                                 (a_end - x.name_time).total_seconds() <= 5 and x.name_time < b_start for x in broken)
+                if gap > 2.0 and not unreadable:                  # an unreadable clip is reported above
+                    speeds = [v for v in (speed_near(t.clips, a_end), speed_near(t.clips, b_start)) if v is not None]
+                    gaps.append({"time": a_end, "cams": [cam], "secs": gap, "a": a, "b": b,
+                                 "speed": max(speeds) if speeds else None})
+                elif gap <= 2.0 and a.kind == "normal" and b.kind == "normal" and typical.get(cam) and \
+                        a.duration < 0.9 * typical[cam] - 1 and a1 >= a.duration - 0.5:
+                    # a new clip began straight away, with no emergency clip in between: the camera restarted
+                    short.append(f"{a.path.name}: {human_dur(a.duration)}, usually {human_dur(typical[cam])}")
+            mine = [c for c in t.camera_clips(cam) if c.kind == "normal"]
+            for a, b in zip(mine, mine[1:]):
+                if (b.start - a.end).total_seconds() < -5:
+                    overlaps.append(f"{a.path.name} and {b.path.name} overlap by {human_dur((a.end - b.start).total_seconds())}")
+    # The same pause on every camera is one event: the camera stopped recording.
+    merged: List[dict] = []
+    for g in sorted(gaps, key=lambda g: g["time"]):
+        m = next((x for x in merged if abs((x["time"] - g["time"]).total_seconds()) <= 3
+                  and abs(x["secs"] - g["secs"]) <= 3 and g["cams"][0] not in x["cams"]), None)
+        if m:
+            m["cams"] += g["cams"]
+            if g["speed"] is not None:
+                m["speed"] = max(m["speed"] or 0, g["speed"])
+        else:
+            merged.append(dict(g))
+
+    def gap_line(g: dict) -> str:
+        cams = " and ".join(sorted(g["cams"], key=lambda k: CAMERA_ORDER.get(k, 9)))
+        at = f", at {g['speed']:.0f} km/h" if g["speed"] is not None else ""
+        return (f"{fmt_time(g['time'])}: {cams} camera{'s' if len(g['cams']) > 1 else ''}, "
+                f"{human_dur(g['secs'])} missing{at} (between {g['a'].path.name} and {g['b'].path.name})")
+    moving = [g for g in merged if g["speed"] is None or g["speed"] >= 5]
+    stopped = [g for g in merged if g["speed"] is not None and g["speed"] < 5]
+    if moving:
+        findings.append(Finding("problem" if len(moving) >= 3 else "check",
+                                f"{len(moving)} gap(s) in the recording while driving", [gap_line(g) for g in moving[:20]]))
     else:
-        findings.append(Finding("ok", "No gaps in the recording during drives", []))
+        findings.append(Finding("ok", "No gaps in the recording while driving", []))
+    if stopped:
+        findings.append(Finding("ok", f"{len(stopped)} pause(s) while the car was stopped (usually the engine was "
+                                "switched off)", [gap_line(g) for g in stopped[:20]]))
     uneven = []
-    for t in group_trips(clips, gap_min):
+    for t in drives:
         cover = {cam: sum(c.duration for c in t.camera_clips(cam)) for cam in t.cameras}
         if len(cover) > 1:
             most = max(cover.values())
@@ -2067,20 +2143,10 @@ def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float,
     if uneven:
         findings.append(Finding("check", "A camera recorded less than the others", uneven))
 
-    # 3. Clips cut short in the middle of a drive.
-    short = []
-    for cam in {c.camera for c in normal}:
-        mine = sorted((c for c in normal if c.camera == cam), key=lambda c: c.start)
-        if len(mine) < 3:
-            continue
-        durs = sorted(c.duration for c in mine)
-        typical = durs[len(durs) // 2]
-        for a, b in zip(mine, mine[1:]):
-            followed = (b.start - a.end).total_seconds() <= gap_min * 60
-            if followed and a.duration < 0.9 * typical - 1:
-                short.append(f"{a.path.name}: {human_dur(a.duration)}, usually {human_dur(typical)}")
+    # 3. Clips cut short: the camera started a new clip early with nothing in between.
     if short:
-        findings.append(Finding("check", f"{len(short)} clip(s) cut short in the middle of a drive", short[:20]))
+        findings.append(Finding("problem" if len(short) >= 3 else "check",
+                                f"{len(short)} clip(s) cut short, with a new clip started straight away", short[:20]))
 
     # 4. The camera's clock.
     clock = []
@@ -2117,6 +2183,10 @@ def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float,
         per_hour = len(groups) / drive_hours if drive_hours > 0.25 else 0
         size = sum(c.size for c in events)
         detail = [f"{len(groups)} event(s), {len(events)} file(s), {human_size(size)}"]
+        filled = sum(1 for t in drives for c in t.clips if c.kind != "normal")
+        if filled:
+            detail.append(f"This camera pauses normal recording while it saves an emergency clip ({filled} clip(s) "
+                          "in these drives). That's normal; trips, replay and film fill those gaps with them.")
         if per_hour > 6:
             findings.append(Finding("check", f"Many emergency clips: {per_hour:.0f} per hour of driving",
                                     detail + ["The G-sensor may be set too sensitive; emergency clips aren't "
@@ -2342,32 +2412,63 @@ def cmd_trips(args) -> int:
 
 def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
                points: Optional[Sequence[GpsPoint]]) -> Tuple[List[Tuple[Path, Timeline]], int]:
-    """Join one camera's clips of a drive losslessly: one file, or one per part where the format changes.
-    Files that already exist are kept. `points`: GPS track to add as a telemetry subtitle track.
-    Returns ([(video, timeline)], number of failures)."""
-    cclips = t.camera_clips(cam)
+    """Join one camera's footage of a drive losslessly: one file, or one per part where the format changes.
+    Normal clips are joined whole; where an emergency clip fills a hole, the part of it that's missing
+    is cut out (from a keyframe) and joined in. Files that already exist are kept.
+    `points`: GPS track to add as a telemetry subtitle track. Returns ([(video, timeline)], failures)."""
+    pieces = coverage(t.camera_clips(cam))
     made: List[Tuple[Path, Timeline]] = []
     failures = 0
-    if not cclips:
+    if not pieces:
         return made, 0
-    runs = compatible_runs(cclips, with_audio=not mute)
+    runs: List[Pieces] = []
+    for pc in pieces:
+        if runs and runs[-1][-1][0].compat_key(not mute) == pc[0].compat_key(not mute):
+            runs[-1].append(pc)
+        else:
+            runs.append([pc])
+    first = next(c for c, _, _ in pieces)
     for k, run in enumerate(runs):
-        rs, re_ = run[0].start, run[-1].end
+        rs = run[0][0].start + dt.timedelta(seconds=run[0][1])
+        re_ = run[-1][0].start + dt.timedelta(seconds=run[-1][2])
         suffix = f"_part{k + 1}" if len(runs) > 1 else ""
-        name = f"{rs:%Y-%m-%d_%H-%M}_to_{re_:%H-%M}_{cam}{suffix}{cclips[0].path.suffix.lower()}"
+        name = f"{rs:%Y-%m-%d_%H-%M}_to_{re_:%H-%M}_{cam}{suffix}{first.path.suffix.lower()}"
         out = out_dir / name
-        timeline = run_timeline(run)
+        whole = [t0 < 0.05 and t1 > c.duration - 0.05 for c, t0, t1 in run]
+        starts = [0.0 if w else keyframe_before(c, t0) for (c, t0, _), w in zip(run, whole)]
         if out.exists():
+            timeline, offset = [], 0.0
+            for (c, _, t1), kf, w in zip(run, starts, whole):
+                d = c.duration if w else t1 - kf
+                timeline.append((offset, c.start + dt.timedelta(seconds=kf), d))
+                offset += d
             info(f"  skip  {name} (already exists)")
             made.append((out, timeline))
             continue
-        expected = sum(c.duration for c in run)
-        info(f"  joining {len(run)} clip(s) -> {name} ...")
-        srt = telemetry_srt(timeline, points) if points else ""
-        if concat_files([c.path for c in run], run[0], out, mute, expected, srt=srt or None):
-            ts = run[-1].end.timestamp()
+        cut = sum(1 for w in whole if not w)
+        info(f"  joining {len(run)} clip(s)" + (f", {cut} of them emergency footage filling a gap" if cut else "") +
+             f" -> {name} ...")
+        with tempfile.TemporaryDirectory(dir=out_dir, prefix=".join-") as td:
+            parts, timeline, offset, ok = [], [], 0.0, True
+            for i, ((c, t0, t1), kf, w) in enumerate(zip(run, starts, whole)):
+                if w:
+                    parts.append(c.path)
+                    d = c.duration
+                else:
+                    part = Path(td) / f"piece{i:04d}{first.path.suffix.lower()}"
+                    ok = cut_piece(c, t0, t1, part, mute, pad=0.0)
+                    if not ok:
+                        break
+                    parts.append(part)
+                    d = media_duration(part)
+                timeline.append((offset, c.start + dt.timedelta(seconds=kf), d))
+                offset += d
+            srt = telemetry_srt(timeline, points) if points and ok else ""
+            ok = ok and concat_files(parts, run[0][0], out, mute, offset, srt=srt or None)
+        if ok:
+            ts = re_.timestamp()
             os.utime(out, (ts, ts))
-            info(f"  DONE  {name}  ({human_dur(expected)}, {human_size(out.stat().st_size)})")
+            info(f"  DONE  {name}  ({human_dur(offset)}, {human_size(out.stat().st_size)})")
             made.append((out, timeline))
         else:
             failures += 1
@@ -2375,7 +2476,6 @@ def join_drive(t: Trip, cam: str, out_dir: Path, mute: bool,
     if len(runs) > 1:
         info(f"  note: {cam} camera changed format during drive {t.index}, so it was saved in {len(runs)} parts")
     return made, failures
-
 
 def cmd_moment(args) -> int:
     require_ffmpeg()
@@ -2848,7 +2948,9 @@ def cmd_sheet(args) -> int:
     tw = max(120, args.tile_width // 2 * 2)
     th = max(68, int(round(tw * vh / vw / 2)) * 2)
     out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "sheets"))
-    gps = all_gps(clips)
+    # only the clips these sheets show: reading GPS from a card takes about half a second per clip
+    pad = dt.timedelta(seconds=5)
+    gps = all_gps([c for c in clips if c.end > start - pad and c.start < end + pad])
     by_sec = {p.time.replace(microsecond=0): p for p in gps}
     sheets = []
     for t in drives:
@@ -2993,9 +3095,10 @@ def cmd_health(args) -> int:
         bits = ([f"{len(problems)} problem(s)"] if problems else []) + ([f"{len(checks)} thing(s) to check"] if checks else [])
         info("Verdict: " + ", ".join(bits) + ".")
         titles = " ".join(f.title for f in problems + checks)
-        if "can't be read" in titles or "gap" in titles or "damaged" in titles or "cut short" in titles:
-            info("  Gaps, short or unreadable clips mid-drive are signs of a slow or failing card. Back up the footage, "
-                 "format the card in the camera, and if it happens again use a high-endurance card (U3/V30).")
+        if any(w in titles for w in ("can't be read", "gap", "damaged", "cut short")):
+            info("  Gaps while driving, clips cut short and unreadable clips can mean a slow or failing card (or the "
+                 "camera was busy, e.g. playing footage back in its app). If it keeps happening, back up the footage, "
+                 "format the card in the camera, and use a high-endurance card (U3/V30).")
         if "clock" in titles:
             info("  Set the camera's clock in its app or menu. Wrong times make footage hard to find and weaker as "
                  "evidence.")
@@ -3053,12 +3156,14 @@ def cmd_film(args) -> int:
             windows.append((t, a, b))
     if not windows:
         die(f"no normal recording from the {cam} camera in that range to make a film from")
-    mine = sorted((c for c in clips if c.camera == cam and c.kind == "normal"), key=lambda c: c.start)
+    cover = coverage([c for t, _, _ in windows for c in t.camera_clips(cam)])
+    mine = [c for c, _, _ in cover]
     keeps = sorted(parse_keep(k, [c for t, _, _ in windows for c in t.clips]) for k in (args.keep or []))
     points = gps_for_window(clips, windows[0][1], windows[-1][2])
 
     def covered(a: dt.datetime, b: dt.datetime) -> float:
-        return sum(max(0.0, (min(c.end, b) - max(c.start, a)).total_seconds()) for c in mine)
+        return sum(max(0.0, (min(c.start + dt.timedelta(seconds=t1), b) -
+                             max(c.start + dt.timedelta(seconds=t0), a)).total_seconds()) for c, t0, t1 in cover)
 
     # Plan: timelapse for the drives, real time for the kept moments, a card when a later drive starts.
     plan: List[tuple] = []
@@ -3141,7 +3246,7 @@ def cmd_film(args) -> int:
             f = 1.0 if kind == "rt" else factor
             what = "real time" if kind == "rt" else f"{f:.0f}x"
             info(f"  {a:%H:%M:%S}-{b:%H:%M:%S}  {what}  ({human_dur(covered(a, b))} of footage)")
-            slots.append(footage_pieces(mine, a, b, f, td, f"c_{k:04d}"))
+            slots.append(footage_pieces(cover, a, b, f, td, f"c_{k:04d}"))
         todo = [pc for slot in slots for pc in slot if pc.factor]
         info(f"  rendering {len(todo)} piece(s) ...")
         with ThreadPoolExecutor(max_workers=3) as pool:      # decoding is the slow part; run a few side by side

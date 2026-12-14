@@ -544,14 +544,47 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(unreadable["status"], "problem")
         self.assertIn("middle of a drive", unreadable["details"][0])
         gaps = next(f for t, f in titles.items() if "gap" in t)
-        self.assertEqual((gaps["status"], len(gaps["details"])), ("problem", 1))   # the rear gap is the bad clip
+        self.assertEqual((gaps["status"], len(gaps["details"])), ("check", 1))     # the rear gap is the bad clip
         self.assertIn("front camera, 4 s missing, at 36 km/h", gaps["details"][0])
         clock = next(f for t, f in titles.items() if "clock" in t)
         self.assertIn("2015-01-01", clock["details"][0])
         self.assertEqual(bad["stats"]["oldest"][:10], "2026-11-10")
         self.assertGreater(bad["card"]["hours_of_driving"], 0)
         text = run("health", card).stdout
-        self.assertIn("Verdict: 3 problem(s)", text)
+        self.assertIn("Verdict: 2 problem(s), 1 thing(s) to check", text)
+
+    def test_emergency_clip_fills_a_paused_recording(self):
+        """70mai cameras stop the normal recording while they save an emergency clip: drives must use it."""
+        card = self.tmp / "split-card"
+        shutil.rmtree(card, ignore_errors=True)
+        t0 = dt.datetime(2026, 11, 19, 16, 54, 1)
+        for folder, cam in (("Front", "F"), ("Back", "B")):
+            for k, (offset, secs) in enumerate(((0, 4), (4, 2), (9, 4))):    # 2nd clip cut short at 16:54:07
+                p = card / "Normal" / folder / f"NO{t0 + dt.timedelta(seconds=offset):%Y%m%d-%H%M%S}-{900 + k * 2:06d}{cam}.MP4"
+                make_clip(p, seconds=secs)
+                if cam == "F":
+                    add_fake_70mai_gps(p, 51.5007, -0.1246 + offset * 0.0001, speed_kmh=40)
+            # triggered at 16:54:12, recorded from 16:54:06.5 (5.5 s before) to 16:54:10.5
+            ev = card / "Event" / folder / f"EV20261119-165412-000903{cam}.MP4"
+            make_clip(ev, seconds=4)
+            if cam == "F":
+                add_fake_70mai_gps(ev, 51.5007, -0.1240, speed_kmh=40)
+        out = self.out("split-trips")
+        r = run("trips", card, "--out", out)
+        self.assertIn("1 of them emergency footage filling a gap", r.stdout)
+        front = out / "2026-11-19_16-54_to_16-54_front.mp4"
+        # 4 s + 2 s + the emergency clip from its keyframe at 16:54:06.5 to 16:54:10 (3.5 s) + 4 s
+        self.assertAlmostEqual(duration(front), 13.5, delta=0.6)
+        cues = re.findall(r"^16:54:(\d\d)", subtitles(front), re.M)
+        secs = sorted({int(x) for x in cues})
+        self.assertEqual(secs, list(range(secs[0], secs[-1] + 1)), cues)     # no second missing
+        health = json.loads(run("health", card, "--json").stdout)
+        titles = " | ".join(f["title"] for f in health["findings"])
+        self.assertIn("No gaps in the recording while driving", titles)
+        self.assertNotIn("cut short", titles)
+        self.assertIn("pauses normal recording", json.dumps(health))
+        film = run("film", card, "--length", "20", "--out", self.out("split-film"))
+        self.assertIn("(13 s of footage)", film.stdout)
 
     def assert_checksums(self, folder):
         lines = (folder / "SHA256SUMS").read_text().splitlines()

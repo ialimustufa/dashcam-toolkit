@@ -35,6 +35,10 @@ An unknown type code in a recognised name becomes kind `other`, so it's never mi
 - Cuts use the true start.
 - Other brands' emergency clips are assumed to start at their file name time until tested.
 
+**70mai normal clips start 0.2–1.2 s after their file name time.** Measured on four real clips (a sequence of normal, emergency, normal, plus one mid-drive): the on-screen clock on the first frame read 0.2 s past the name in one and 1.2 s past it in the other two normal clips. Nothing in the file is more precise: there's no creation time inside the video, and the card's file times go in 2-second steps. So:
+- Times the toolkit gives (sheets, near misses, moments) can be up to about 1 s behind the stamp burned into the picture. The speeds still match the picture, because the GPS is stored per frame.
+- Where emergency footage fills a gap in a joined drive, up to about 1.5 s can repeat, or about 0.5 s be skipped, at the switch.
+
 **The on-screen stamp is the ground truth.** To check a camera:
 1. Grab a frame at a known offset: `ffmpeg -ss 30 -i CLIP -frames:v 1 f.jpg`.
 2. Compare the stamp with the clip's start from `scan --clips` plus 30 s.
@@ -48,6 +52,8 @@ An unknown type code in a recognised name becomes kind `other`, so it's never mi
 
 - Keyframes come every second.
 - Normal clips are 180 s and follow each other with no gap; emergency clips are 30 s.
+- **An emergency clip interrupts the normal recording.** When the G-sensor or the button triggers, the current normal clip stops about 1 s after the trigger, the emergency clip (from 5.5 s before the trigger to about 24.5 s after) is saved in `Event/`, and the next normal clip starts where the emergency clip ends. The clip numbers skip one: `NO…832F` (cut short), `EV…833F`, `NO…834F`. So the normal folder alone has a gap of about 24 s at every emergency clip. The toolkit fills those gaps from the emergency clips (see "Drives" in `commands.md`).
+- The card also holds `GPSData000001.txt`, a running GPS log (`$V02` header, then Unix time, fix, latitude, longitude and further fields per second, with the clip's name). It isn't read yet: on the card tested it lagged the footage by several hours.
 - There's no `creation_time` metadata.
 
 **HEVC output is tagged `hvc1`** so QuickTime, Photos and iOS will play it.

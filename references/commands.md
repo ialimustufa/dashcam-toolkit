@@ -53,6 +53,7 @@ Joins each drive into one video per camera, plus a `.gpx` of the route.
 - **Output names:** `2026-11-19_16-54_to_17-03_front.mp4` and `2026-11-19_16-54_to_17-03.gpx`.
 - **How it joins:** lossless concat. Video packets are identical to the camera's (verified with framemd5). The result's length is checked against the clips' total.
 - **What counts as a drive:** clips of normal recording with no pause longer than `--gap` minutes. If a camera's clips change format part-way (a resolution or codec change), that drive is written as several numbered parts.
+- **Emergency clips fill gaps:** some cameras (70mai) pause the normal recording while they save an emergency clip. Where an emergency or parking clip covers a hole in a drive, the missing part is cut out of it (losslessly, from the keyframe before, so up to a second repeats) and joined in. The output says how many: `joining 31 clip(s), 9 of them emergency footage filling a gap`. `replay`, `film` and `health` use the same footage.
 - **Telemetry:** when the footage has GPS, every joined video (rear included) gets a subtitle track with the time, speed, heading and position once a second, e.g. `16:59:24   31 km/h   0° N` over `51.50070, -0.12460`. Players show it when subtitles are turned on. It's `mov_text` in MP4/MOV and SRT in MKV; the video and audio are still copied untouched.
 
 Options:
@@ -60,7 +61,7 @@ Options:
 - `--camera front|rear|interior|unknown|all`: default all.
 - `--mute`: leave out the audio.
 - `--list`: only list the drives; join nothing.
-- `--all-kinds`: also include emergency and parking clips (by default they're left out because they duplicate normal recording).
+- `--all-kinds`: also count emergency and parking clips as drives of their own (by default they're only used to fill gaps in normal recording).
 - `--no-gpx`: don't write the route.
 - `--no-telemetry`: don't add the subtitle track.
 - `--out DIR`.
@@ -217,9 +218,11 @@ Options:
 
 Reads a card or folder and prints findings marked `[ok]`, `[check]` or `[PROBLEM]`, then a verdict. Exits 0 either way.
 - **Unreadable clips:** a problem when one sits in the middle of a drive (the next clip starts right after it); a check when it's the last before the camera stopped (usually the power was cut while saving).
-- **Gaps during drives:** more than 2 s missing between clips of the same camera, less than `--gap` minutes apart, with the GPS speed either side. A problem when moving (5 km/h or more). Gaps explained by an unreadable clip aren't counted twice.
+- **Gaps during drives:** more than 2 s missing between clips of the same camera, less than `--gap` minutes apart, with the GPS speed either side. Emergency and parking clips fill the gaps they cover, as in `trips`. The same gap on every camera at once is listed once. Gaps explained by an unreadable clip aren't counted twice.
+  - While moving (5 km/h or more, or no GPS): a check, or a problem from 3 gaps on.
+  - While stopped: listed as ok (usually the engine was switched off).
 - **A camera that recorded less than the others** during a drive (under 90%).
-- **Clips cut short** mid-drive (under 90% of that camera's usual length, with a clip right after).
+- **Clips cut short** mid-drive: under 90% of that camera's usual length, with the next normal clip starting within 2 s and no emergency clip in between (a camera that pauses for an emergency clip cuts the normal clip short by design). A problem from 3 on.
 - **Clock:** dates before 2016 or more than a day in the future; the time going back more than 10 minutes between clips numbered close together; overlapping clips; times taken from files' modified dates.
 - **Emergency clips:** a check when there are more than 6 per hour of driving.
 - **Space:** GB per hour of driving for each camera; with the card's size (read from the card itself when `PATH` is on a removable volume, or `--card-size`), the hours of driving it holds before looping. Oldest footage, ignoring wrong dates.

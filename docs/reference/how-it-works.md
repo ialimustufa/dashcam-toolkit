@@ -46,6 +46,8 @@ Every clip needs a start time to work out drives and moments. In order of prefer
 
 Clips are sorted by start time. A drive is a run of normal-recording clips (any camera) with no pause longer than `--gap` minutes, 5 by default. Within a drive, each camera's clips are joined separately.
 
+Some cameras, 70mai among them, stop the normal recording while they save an emergency clip, so the normal clips alone have a gap of about 24 seconds at every bump the G-sensor felt: exactly the moments you'd want. Each drive therefore takes in the emergency (and parking) clips that cover a hole in its recording. When joining, normal clips are used whole and only the missing part of an emergency clip is cut out, from the keyframe before it, so at most a second repeats. The speed subtitles, the replay page, the film and the health check all see the same continuous footage.
+
 ## GPS
 
 Some cameras store GPS readings inside each video file in a format only the maker's app reads. For 70mai cameras, the toolkit finds the index of 16 KB `freeGPS` blocks inside the file's `moov` box, reads one block per second of video, and decodes the fix status, latitude, longitude, heading, speed and altitude. The format is documented in [Camera formats](cameras.md#70mai-gps-track-novatek-freegps).
