@@ -23,6 +23,7 @@ Needs Python 3.8+ and ffmpeg/ffprobe. No other dependencies.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import datetime as dt
 import hashlib
@@ -1244,11 +1245,16 @@ WHITE, AMBER, GREY, DARK = (240, 238, 232), (255, 179, 0), (150, 156, 162), (24,
 
 
 class Canvas:
-    """An RGB image in memory, written out as a JPEG by ffmpeg."""
+    """An RGB image in memory, written out as a JPEG by ffmpeg. With a 4-value colour it's RGBA instead."""
 
     def __init__(self, w: int, h: int, color=DARK):
-        self.w, self.h = w, h
+        self.w, self.h, self.bpp = w, h, len(color)
         self.px = bytearray(bytes(color) * (w * h))
+
+    def copy(self) -> "Canvas":
+        cv = Canvas.__new__(Canvas)
+        cv.w, cv.h, cv.bpp, cv.px = self.w, self.h, self.bpp, bytearray(self.px)
+        return cv
 
     def rect(self, x: int, y: int, w: int, h: int, color) -> None:
         x0, x1 = max(0, x), min(self.w, x + w)
@@ -1256,13 +1262,19 @@ class Canvas:
             return
         row = bytes(color) * (x1 - x0)
         for yy in range(max(0, y), min(self.h, y + h)):
-            o = (yy * self.w + x0) * 3
+            o = (yy * self.w + x0) * self.bpp
             self.px[o:o + len(row)] = row
 
     def paste(self, x: int, y: int, w: int, h: int, rgb: bytes) -> None:
-        for yy in range(h):
-            o = ((y + yy) * self.w + x) * 3
-            self.px[o:o + w * 3] = rgb[yy * w * 3:(yy + 1) * w * 3]
+        """Copy in raw pixels (as many bytes per pixel as this canvas has), clipped to the canvas."""
+        b = self.bpp
+        x0, x1 = max(0, x), min(self.w, x + w)
+        if x1 <= x0:
+            return
+        for yy in range(max(0, -y), min(h, self.h - y)):
+            o = ((y + yy) * self.w + x0) * b
+            i = (yy * w + x0 - x) * b
+            self.px[o:o + (x1 - x0) * b] = rgb[i:i + (x1 - x0) * b]
 
     def text(self, x: int, y: int, s: str, color, scale: int = 2) -> int:
         """Draw text; returns the x after it."""
@@ -3716,6 +3728,1062 @@ def cmd_film(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- drawing: TrueType text, smooth shapes
+
+class TrueType:
+    """Just enough of a TrueType font to draw text: glyph outlines (simple and composite) and widths."""
+
+    def __init__(self, path: Path):
+        d = path.read_bytes()
+        base = struct.unpack_from(">I", d, 12)[0] if d[:4] == b"ttcf" else 0     # a collection: its first font
+        tables = {}
+        for i in range(struct.unpack_from(">H", d, base + 4)[0]):
+            tag, _, off, _ = struct.unpack_from(">4sIII", d, base + 12 + 16 * i)
+            tables[tag] = off
+        if not all(k in tables for k in (b"head", b"hhea", b"hmtx", b"loca", b"glyf", b"cmap")):
+            raise ValueError("not a font with TrueType outlines")
+        self.d, self.t = d, tables
+        self.upem = self._u16(tables[b"head"] + 18)
+        self.long_loca = self._s16(tables[b"head"] + 50) == 1
+        self.n_hmetrics = self._u16(tables[b"hhea"] + 34)
+        self.segments = self._cmap()
+        self.cache: Dict[int, List[List[Tuple[float, float]]]] = {}
+
+    def _u16(self, o: int) -> int:
+        return struct.unpack_from(">H", self.d, o)[0]
+
+    def _s16(self, o: int) -> int:
+        return struct.unpack_from(">h", self.d, o)[0]
+
+    def _cmap(self) -> List[Tuple[int, int, int, int, int]]:
+        c = self.t[b"cmap"]
+        for i in range(self._u16(c + 2)):
+            pid, eid, off = struct.unpack_from(">HHI", self.d, c + 4 + 8 * i)
+            sub = c + off
+            if self._u16(sub) == 4 and (pid == 0 or (pid == 3 and eid == 1)):
+                n2 = self._u16(sub + 6)
+                ends, starts, deltas, ranges = sub + 14, sub + 16 + n2, sub + 16 + 2 * n2, sub + 16 + 3 * n2
+                return [(self._u16(starts + k), self._u16(ends + k), self._s16(deltas + k), ranges + k,
+                         self._u16(ranges + k)) for k in range(0, n2, 2)]
+        raise ValueError("no Unicode character map")
+
+    def glyph(self, ch: str) -> int:
+        c = ord(ch)
+        for start, end, delta, at, offset in self.segments:
+            if start <= c <= end:
+                if not offset:
+                    return (c + delta) & 0xFFFF
+                g = self._u16(at + offset + 2 * (c - start))
+                return (g + delta) & 0xFFFF if g else 0
+        return 0
+
+    def advance(self, g: int) -> int:
+        return self._u16(self.t[b"hmtx"] + 4 * min(g, self.n_hmetrics - 1))
+
+    def width(self, s: str) -> int:
+        return sum(self.advance(self.glyph(ch)) for ch in s)
+
+    def outline(self, g: int, depth: int = 0) -> List[List[Tuple[float, float]]]:
+        """The glyph's contours as polygons, in font units (y up)."""
+        if g in self.cache:
+            return self.cache[g]
+        loca, out = self.t[b"loca"], []
+        if self.long_loca:
+            o0, o1 = struct.unpack_from(">II", self.d, loca + 4 * g)
+        else:
+            o0, o1 = (2 * v for v in struct.unpack_from(">HH", self.d, loca + 2 * g))
+        if o1 > o0:
+            p = self.t[b"glyf"] + o0
+            n = self._s16(p)
+            out = self._simple(p, n) if n >= 0 else self._composite(p, depth) if depth < 4 else []
+        self.cache[g] = out
+        return out
+
+    def _simple(self, p: int, ncontours: int) -> List[List[Tuple[float, float]]]:
+        d = self.d
+        ends = [self._u16(p + 10 + 2 * i) for i in range(ncontours)]
+        q = p + 10 + 2 * ncontours
+        q += 2 + self._u16(q)                                  # skip the hinting instructions
+        npts = ends[-1] + 1 if ends else 0
+        flags: List[int] = []
+        while len(flags) < npts:
+            f = d[q]
+            q += 1
+            flags.append(f)
+            if f & 8:                                         # repeated flag
+                flags += [f] * d[q]
+                q += 1
+        flags = flags[:npts]
+        coords = []
+        for short, same in ((2, 16), (4, 32)):
+            v, vals = 0, []
+            for f in flags:
+                if f & short:
+                    v += d[q] if f & same else -d[q]
+                    q += 1
+                elif not f & same:
+                    v += struct.unpack_from(">h", d, q)[0]
+                    q += 2
+                vals.append(v)
+            coords.append(vals)
+        out, start = [], 0
+        for e in ends:
+            pts = [(coords[0][i], coords[1][i], flags[i] & 1) for i in range(start, e + 1)]
+            start = e + 1
+            if len(pts) > 2:
+                out.append(_flatten_quadratic(pts))
+        return out
+
+    def _composite(self, p: int, depth: int) -> List[List[Tuple[float, float]]]:
+        q, out = p + 10, []
+        while True:
+            flags, g = struct.unpack_from(">HH", self.d, q)
+            q += 4
+            if flags & 1:
+                a1, a2 = struct.unpack_from(">hh" if flags & 2 else ">HH", self.d, q)
+                q += 4
+            else:
+                a1, a2 = struct.unpack_from(">bb" if flags & 2 else ">BB", self.d, q)
+                q += 2
+            xx, xy, yx, yy = 1.0, 0.0, 0.0, 1.0
+            if flags & 8:
+                xx = yy = self._s16(q) / 16384
+                q += 2
+            elif flags & 0x40:
+                xx, yy = self._s16(q) / 16384, self._s16(q + 2) / 16384
+                q += 4
+            elif flags & 0x80:
+                xx, xy, yx, yy = (self._s16(q + 2 * i) / 16384 for i in range(4))
+                q += 8
+            dx, dy = (a1, a2) if flags & 2 else (0, 0)       # (components placed by matching points aren't moved)
+            for c in self.outline(g, depth + 1):
+                out.append([(x * xx + y * yx + dx, x * xy + y * yy + dy) for x, y in c])
+            if not flags & 0x20:
+                return out
+
+
+def _flatten_quadratic(pts: List[Tuple[int, int, int]], steps: int = 5) -> List[Tuple[float, float]]:
+    """A TrueType contour (on- and off-curve points) as a polygon."""
+    if not pts[0][2]:
+        pts = ([pts[-1]] + pts[:-1]) if pts[-1][2] else \
+            [((pts[0][0] + pts[-1][0]) / 2, (pts[0][1] + pts[-1][1]) / 2, 1)] + pts
+    cur = (pts[0][0], pts[0][1])
+    out, ctrl = [cur], None
+
+    def curve(a, c, b):
+        for i in range(1, steps + 1):
+            t = i / steps
+            u = 1 - t
+            out.append((u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]))
+
+    for x, y, on in pts[1:] + pts[:1]:
+        if on:
+            if ctrl is None:
+                out.append((x, y))
+            else:
+                curve(cur, ctrl, (x, y))
+                ctrl = None
+            cur = (x, y)
+        elif ctrl is None:
+            ctrl = (x, y)
+        else:
+            mid = ((ctrl[0] + x) / 2, (ctrl[1] + y) / 2)
+            curve(cur, ctrl, mid)
+            cur, ctrl = mid, (x, y)
+    return out
+
+
+FONT_FILES = {
+    True: ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
+           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+           "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+           "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+           "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/segoeuib.ttf"],
+    False: ["/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf", "C:/Windows/Fonts/segoeui.ttf"],
+}
+_FONTS: Dict[bool, Optional[TrueType]] = {}
+
+
+def get_font(bold: bool) -> Optional[TrueType]:
+    """A system font (Arial, DejaVu Sans or Liberation Sans), or None: then text uses the pixel font."""
+    if bold not in _FONTS:
+        _FONTS[bold] = None
+        for f in FONT_FILES[bold]:
+            try:
+                if Path(f).is_file():
+                    _FONTS[bold] = TrueType(Path(f))
+                    break
+            except (ValueError, OSError, struct.error):
+                continue
+    return _FONTS[bold]
+
+
+def measure(s: str, size: float, bold: bool = False) -> float:
+    font = get_font(bold) or get_font(not bold)
+    if font is None:
+        return text_width(drawable(s), max(1, round(size / 9)))
+    return font.width(s) * size / font.upem
+
+
+def draw_text(cv: Canvas, x: float, y: float, s: str, size: float, color, bold: bool = False,
+              anchor: str = "l") -> float:
+    """Text with its baseline at y; anchor l(eft), m(iddle) or r(ight) at x. Returns the width."""
+    font = get_font(bold) or get_font(not bold)
+    w = measure(s, size, bold)
+    x0 = x - (w / 2 if anchor == "m" else w if anchor == "r" else 0)
+    if font is None:
+        scale = max(1, round(size / 9))
+        cv.text(int(x0), int(y - 7 * scale), drawable(s), color, scale)
+        return w
+    k, pen, contours = size / font.upem, 0.0, []
+    for ch in s:
+        g = font.glyph(ch)
+        for c in font.outline(g):
+            contours.append([(x0 + (pen + px) * k, y - py * k) for px, py in c])
+        pen += font.advance(g)
+    fill_path(cv, contours, color)
+    return w
+
+
+def fill_path(cv: Canvas, contours: Sequence[Sequence[Tuple[float, float]]], color, opacity: float = 1.0) -> None:
+    """Fill polygons (pixel coordinates) with the non-zero winding rule, anti-aliased, onto an RGB or RGBA canvas
+    (RGBA: drawn over what's there, so it builds up transparent sprites)."""
+    ss = 4                                                  # sub-rows per pixel row; across, coverage is exact
+    edges = []
+    xmin, xmax = float("inf"), float("-inf")
+    for pts in contours:
+        for i in range(len(pts)):
+            x0, y0 = pts[i - 1]
+            x1, y1 = pts[i]
+            xmin, xmax = min(xmin, x1), max(xmax, x1)
+            if y0 < y1:
+                edges.append((y0, y1, x0, (x1 - x0) / (y1 - y0), 1))
+            elif y0 > y1:
+                edges.append((y1, y0, x1, (x0 - x1) / (y0 - y1), -1))
+    if not edges:
+        return
+    bx0, bx1 = max(0, int(xmin)), min(cv.w, int(math.ceil(xmax)) + 1)
+    by0 = max(0, int(min(e[0] for e in edges)))
+    by1 = min(cv.h, int(math.ceil(max(e[1] for e in edges))))
+    if bx1 <= bx0 or by1 <= by0:
+        return
+    width, bpp, px = bx1 - bx0, cv.bpp, cv.px
+    alpha = opacity * (color[3] / 255 if len(color) > 3 else 1.0)
+    if alpha <= 0:
+        return
+    r, g, b = color[0], color[1], color[2]
+    solid = bytes((r, g, b, 255)[:bpp])
+    edges.sort()
+    nxt, active, inv = 0, [], 1.0 / ss
+    for py in range(by0, by1):
+        while nxt < len(edges) and edges[nxt][0] < py + 1:
+            active.append(edges[nxt])
+            nxt += 1
+        active = [e for e in active if e[1] > py]
+        if not active:
+            continue
+        cov = [0.0] * (width + 1)
+        run = [0.0] * (width + 2)
+        for k in range(ss):
+            sy = py + (k + 0.5) * inv
+            xs = sorted((e[2] + (sy - e[0]) * e[3], e[4]) for e in active if e[0] <= sy < e[1])
+            wind, start = 0, 0.0
+            for x, d in xs:
+                if wind == 0:
+                    start = x
+                wind += d
+                if wind == 0:
+                    a, z = max(0.0, start - bx0), min(float(width), x - bx0)
+                    if z <= a:
+                        continue
+                    ia, iz = int(a), int(z)
+                    if ia == iz:
+                        cov[ia] += (z - a) * inv
+                    else:
+                        cov[ia] += (ia + 1 - a) * inv
+                        run[ia + 1] += inv
+                        run[iz] -= inv
+                        cov[iz] += (z - iz) * inv
+        acc, row = 0.0, (py * cv.w + bx0) * bpp
+        for i in range(width):
+            acc += run[i]
+            c = cov[i] + acc
+            if c < 0.004:
+                continue
+            a = (c if c < 1 else 1.0) * alpha
+            o = row + i * bpp
+            if a > 0.996:
+                px[o:o + bpp] = solid
+            elif bpp == 3:
+                px[o] = int(px[o] + (r - px[o]) * a + 0.5)
+                px[o + 1] = int(px[o + 1] + (g - px[o + 1]) * a + 0.5)
+                px[o + 2] = int(px[o + 2] + (b - px[o + 2]) * a + 0.5)
+            else:
+                da = px[o + 3] / 255
+                oa = a + da * (1 - a)
+                f = da * (1 - a)
+                px[o] = int((r * a + px[o] * f) / oa + 0.5)
+                px[o + 1] = int((g * a + px[o + 1] * f) / oa + 0.5)
+                px[o + 2] = int((b * a + px[o + 2] * f) / oa + 0.5)
+                px[o + 3] = int(oa * 255 + 0.5)
+
+
+def _clockwise(pts: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    """All shapes filled together must turn the same way, or where they overlap they'd cancel out."""
+    area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))
+    return pts if area >= 0 else pts[::-1]
+
+
+def circle(cx: float, cy: float, r: float, a0: float = 0.0, a1: float = 360.0,
+           n: Optional[int] = None) -> List[Tuple[float, float]]:
+    """Points on a circle from angle a0 to a1 (degrees clockwise from the top)."""
+    n = n or max(12, int(abs(a1 - a0) / 360 * max(16, r * 1.6)))
+    return [(cx + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)),
+             cy - r * math.cos(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + (a1 - a0 < 360))]
+
+
+def ring(cx: float, cy: float, r: float, width: float) -> List[List[Tuple[float, float]]]:
+    return [circle(cx, cy, r + width / 2), circle(cx, cy, r - width / 2)[::-1]]
+
+
+def arc_stroke(cx: float, cy: float, r: float, a0: float, a1: float, width: float) -> List[List[Tuple[float, float]]]:
+    """An arc with round ends."""
+    if a1 - a0 < 0.5:
+        return []
+    band = circle(cx, cy, r + width / 2, a0, a1) + circle(cx, cy, r - width / 2, a1, a0)
+    ends = [circle(cx + r * math.sin(math.radians(a)), cy - r * math.cos(math.radians(a)), width / 2) for a in (a0, a1)]
+    return [_clockwise(band)] + [_clockwise(e) for e in ends]
+
+
+def polyline_stroke(points: Sequence[Tuple[float, float]], width: float,
+                    round_joins: bool = True) -> List[List[Tuple[float, float]]]:
+    """A thick line through the points with round joins and ends, as shapes to fill together."""
+    h, out = width / 2, []
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        L = math.hypot(x1 - x0, y1 - y0)
+        if L < 1e-6:
+            continue
+        nx, ny = -(y1 - y0) / L * h, (x1 - x0) / L * h
+        out.append(_clockwise([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)]))
+    if round_joins:
+        out += [_clockwise(circle(x, y, h, n=max(8, int(h * 2.5)))) for x, y in points]
+    return out
+
+
+def rounded_rect(x: float, y: float, w: float, h: float, r: float) -> List[Tuple[float, float]]:
+    r = min(r, w / 2, h / 2)
+    return (circle(x + w - r, y + r, r, 0, 90, 8) + circle(x + w - r, y + h - r, r, 90, 180, 8) +
+            circle(x + r, y + h - r, r, 180, 270, 8) + circle(x + r, y + r, r, 270, 360, 8))
+
+
+def panel(cv: Canvas, x: float, y: float, w: float, h: float, r: float, fill, border=None) -> None:
+    """A rounded box, optionally with a 1.5 px border."""
+    if border:
+        fill_path(cv, [rounded_rect(x, y, w, h, r), rounded_rect(x + 1.5, y + 1.5, w - 3, h - 3, r - 1.5)[::-1]],
+                  border)
+        x, y, w, h, r = x + 1.5, y + 1.5, w - 3, h - 3, r - 1.5
+    fill_path(cv, [rounded_rect(x, y, w, h, r)], fill)
+
+
+def write_pam(cv: Canvas, path: Path) -> None:
+    with open(path, "wb") as f:
+        f.write(f"P7\nWIDTH {cv.w}\nHEIGHT {cv.h}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n".encode())
+        f.write(bytes(cv.px))
+
+
+# --------------------------------------------------------------------------- a vertical video for social media
+
+SOC_W, SOC_H, SOC_FPS = 1080, 1920, 30
+C_BG, C_PANEL, C_LINE = (20, 22, 25), (29, 32, 36), (44, 48, 54)
+C_TEXT, C_MUTED, C_RED, C_TEAL = (235, 232, 226), (154, 161, 169), (255, 90, 79), (64, 196, 190)
+HUD_BG, HUD_LINE = (14, 16, 19, 150), (255, 255, 255, 40)
+NO_GPS_SECONDS = 5          # longer than this between GPS points counts as a gap (a tunnel), as on the replay page
+
+
+class Track:
+    """A GPS track to look up by seconds from t0, with the G-forces and the distance so far."""
+
+    def __init__(self, points: Sequence[GpsPoint], t0: dt.datetime):
+        self.p = list(points)
+        self.s = [(p.time - t0).total_seconds() for p in self.p]
+        self.g = point_forces(self.p)
+        self.km = [0.0]
+        for a, b in zip(self.p, self.p[1:]):
+            secs, d = (b.time - a.time).total_seconds(), haversine_km(a, b)
+            self.km.append(self.km[-1] + (d if 0 < secs <= 30 and d / (secs / 3600) <= 300 else 0.0))
+
+    def at(self, s: float):
+        """(lat, lon, km/h, forward g, sideways g, km, gps). Without GPS the position is a straight-line guess
+        (or the nearest end of the track) and gps is False."""
+        i = bisect.bisect_right(self.s, s) - 1
+        if i < 0 or i >= len(self.s) - 1:
+            k = 0 if i < 0 else len(self.s) - 1
+            p, ok = self.p[k], abs(s - self.s[k]) <= 1.5
+            g = self.g[k] if ok else None
+            return p.lat, p.lon, p.speed_kmh if ok else 0.0, g and g[0], g and g[1], self.km[k], ok
+        a, b, span = self.p[i], self.p[i + 1], self.s[i + 1] - self.s[i]
+        f = (s - self.s[i]) / span if span > 0 else 0.0
+        ga, gb = self.g[i], self.g[i + 1]
+        gl = gt = None
+        if ga and gb:
+            gl, gt = ga[0] + (gb[0] - ga[0]) * f, ga[1] + (gb[1] - ga[1]) * f
+        elif ga or gb:
+            gl, gt = ga or gb
+        return (a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f,
+                a.speed_kmh + (b.speed_kmh - a.speed_kmh) * f, gl, gt,
+                self.km[i] + (self.km[i + 1] - self.km[i]) * f, span <= NO_GPS_SECONDS)
+
+
+def world_px(lat: float, lon: float, z: int) -> Tuple[float, float]:
+    """Web Mercator pixel position at zoom z (the tile servers' coordinates)."""
+    n = 256 * 2 ** z
+    s = math.sin(math.radians(max(-85.0, min(85.0, lat))))
+    return (lon + 180) / 360 * n, (0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)) * n
+
+
+def esri_tiles(layer: str, z: int, xs: range, ys: range, td: Path) -> Dict[Tuple[int, int], Path]:
+    import urllib.request
+
+    def get(xy):
+        x, y = xy
+        url = f"https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/{layer}/MapServer/tile/{z}/{y}/{x}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "dashcam-toolkit"}),
+                                        timeout=20) as r:
+                data = r.read()
+        except Exception:
+            return xy, None
+        if len(data) < 100:
+            return xy, None
+        dest = td / f"{layer}-{z}-{x}-{y}"
+        dest.write_bytes(data)
+        return xy, dest
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return {xy: p for xy, p in pool.map(get, [(x, y) for x in xs for y in ys]) if p}
+
+
+def decode_tile(base: Path, labels: Optional[Path]) -> Optional[bytes]:
+    args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(base)]
+    if labels:
+        args += ["-i", str(labels), "-filter_complex", "[0]format=rgba[a];[1]format=rgba[b];[a][b]overlay=format=rgb,format=rgba"]
+    args += ["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+    r = subprocess.run(args, capture_output=True)
+    return r.stdout if r.returncode == 0 and len(r.stdout) == 256 * 256 * 4 else None
+
+
+def follow_map(points: Sequence[GpsPoint], view_w: int, view_h: int, tiles: bool, td: Path):
+    """A map of the route big enough for a view_w x view_h window centred on any point of it.
+    Returns (canvas, zoom, world x and y of its top-left corner, whether map tiles loaded)."""
+    lats, lons = [p.lat for p in points], [p.lon for p in points]
+    for z in range(16, 2, -1):
+        (x0, y0), (x1, y1) = world_px(max(lats), min(lons), z), world_px(min(lats), max(lons), z)
+        if x1 - x0 <= 2.5 * view_w and y1 - y0 <= 2.5 * view_h:
+            break
+    w, h = int(x1 - x0) + view_w + 4, int(y1 - y0) + view_h + 4
+    ox, oy = x0 - view_w / 2 - 2, y0 - view_h / 2 - 2
+    cv = Canvas(w, h, C_BG + (255,))
+    loaded = False
+    if tiles:
+        xs, ys = range(int(ox // 256), int((ox + w) // 256) + 1), range(int(oy // 256), int((oy + h) // 256) + 1)
+        base = esri_tiles("World_Dark_Gray_Base", z, xs, ys, td)
+        labels = esri_tiles("World_Dark_Gray_Reference", z, xs, ys, td) if base else {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            done = pool.map(lambda xy: (xy, decode_tile(base[xy], labels.get(xy))), list(base))
+            for (x, y), rgba in done:
+                if rgba:
+                    cv.paste(int(round(x * 256 - ox)), int(round(y * 256 - oy)), 256, 256, rgba)
+                    loaded = True
+    xy = [(wx - ox, wy - oy) for wx, wy in (world_px(p.lat, p.lon, z) for p in points)]
+    runs, gaps = [[xy[0]]], []
+    for k in range(1, len(points)):
+        if (points[k].time - points[k - 1].time).total_seconds() > NO_GPS_SECONDS:
+            gaps.append((xy[k - 1], xy[k]))
+            runs.append([])
+        runs[-1].append(xy[k])
+    for (ax, ay), (bx, by) in gaps:                       # a dashed line across a tunnel
+        n = max(1, int(math.hypot(bx - ax, by - ay) / 14))
+        dashes = [[(ax + (bx - ax) * i / n, ay + (by - ay) * i / n),
+                   (ax + (bx - ax) * (i + 0.5) / n, ay + (by - ay) * (i + 0.5) / n)] for i in range(n)]
+        fill_path(cv, [c for d in dashes for c in polyline_stroke(d, 4)], AMBER + (170,))
+    shapes = [c for r in runs if len(r) > 1 for c in polyline_stroke(r, 11)]
+    fill_path(cv, shapes, (0, 0, 0, 120))
+    fill_path(cv, [c for r in runs if len(r) > 1 for c in polyline_stroke(r, 6)], AMBER + (255,))
+    return cv, z, ox, oy, loaded
+
+
+def sprite_pixels(cv: Canvas, cx: float, cy: float) -> List[Tuple[int, int, int, int, int, float]]:
+    """The visible pixels of an RGBA sprite, relative to (cx, cy), for stamping onto frames."""
+    out = []
+    for y in range(cv.h):
+        for x in range(cv.w):
+            o = (y * cv.w + x) * 4
+            if cv.px[o + 3]:
+                out.append((x - int(cx), y - int(cy), cv.px[o], cv.px[o + 1], cv.px[o + 2], cv.px[o + 3] / 255))
+    return out
+
+
+def stamp(fr: bytearray, pixels, x: int, y: int, fade: float = 1.0) -> None:
+    """Draw a sprite's pixels over an RGBA frame."""
+    for dx, dy, r, g, b, a in pixels:
+        xx, yy = x + dx, y + dy
+        if not (0 <= xx < SOC_W and 0 <= yy < SOC_H):
+            continue
+        a *= fade
+        o = (yy * SOC_W + xx) * 4
+        da = fr[o + 3]
+        if da == 255:
+            fr[o] = int(fr[o] + (r - fr[o]) * a)
+            fr[o + 1] = int(fr[o + 1] + (g - fr[o + 1]) * a)
+            fr[o + 2] = int(fr[o + 2] + (b - fr[o + 2]) * a)
+        else:
+            da /= 255
+            oa = a + da * (1 - a)
+            if oa <= 0:
+                continue
+            f = da * (1 - a)
+            fr[o] = int((r * a + fr[o] * f) / oa)
+            fr[o + 1] = int((g * a + fr[o + 1] * f) / oa)
+            fr[o + 2] = int((b * a + fr[o + 2] * f) / oa)
+            fr[o + 3] = int(oa * 255)
+
+
+def blit(fr: bytearray, cv: Canvas, x: int, y: int) -> None:
+    """Copy an RGBA canvas into the frame as it is (replacing what's there)."""
+    row = cv.w * 4
+    for yy in range(cv.h):
+        o = ((y + yy) * SOC_W + x) * 4
+        fr[o:o + row] = cv.px[yy * row:(yy + 1) * row]
+
+
+def dot(r: float, fill, edge=(255, 255, 255, 255), edge_w: float = 2.5) -> Canvas:
+    size = int(math.ceil(r + edge_w)) * 2 + 2
+    cv = Canvas(size, size, (0, 0, 0, 0))
+    c = size / 2
+    if edge:
+        fill_path(cv, [circle(c, c, r + edge_w)], edge)
+    fill_path(cv, [circle(c, c, r)], fill)
+    return cv
+
+
+class Speedo:
+    """The speedometer from the replay page, one picture per km/h."""
+
+    def __init__(self, width: int, top: float):
+        self.k = k = width / 220
+        self.w, self.h = width, int(178 * k)
+        self.max = max(60, int(math.ceil((top + 5) / 20) * 20))
+        self.cx, self.cy, self.r = 110 * k, 112 * k, 88 * k
+        cv = Canvas(self.w, self.h, (0, 0, 0, 0))
+        panel(cv, 0, 0, self.w, self.h, 12, HUD_BG, HUD_LINE)
+        fill_path(cv, arc_stroke(self.cx, self.cy, self.r, -120, 120, 10 * k), C_LINE + (255,))
+        label = 40 if self.max > 160 else 20
+        for v in range(0, self.max + 1, 10):
+            a, major = self.angle(v), v % label == 0
+            p0, p1 = self.polar(self.r - 9 * k, a), self.polar(self.r - (20 if major else 14) * k, a)
+            fill_path(cv, polyline_stroke([p0, p1], (2 if major else 1.5) * k), (154, 161, 169, 255) if major else
+                      (74, 80, 88, 255))
+            if major:
+                tx, ty = self.polar(self.r - 33 * k, a)
+                draw_text(cv, tx, ty + 5 * k, str(v), 14 * k, (194, 199, 204, 255), anchor="m")
+        if top:
+            fill_path(cv, polyline_stroke([self.polar(self.r + 7 * k, self.angle(top)),
+                                           self.polar(self.r - 6 * k, self.angle(top))], 3 * k), C_RED + (255,))
+        self.face = cv
+        self.cache: Dict[Optional[int], Canvas] = {}
+
+    def angle(self, v: float) -> float:
+        return -120 + 240 * min(1.0, max(0.0, v / self.max))
+
+    def polar(self, r: float, a: float) -> Tuple[float, float]:
+        return self.cx + r * math.sin(math.radians(a)), self.cy - r * math.cos(math.radians(a))
+
+    def at(self, v: Optional[float]) -> Canvas:
+        key = None if v is None else int(round(v))
+        if key not in self.cache:
+            k, cv = self.k, self.face.copy()
+            if key:
+                fill_path(cv, arc_stroke(self.cx, self.cy, self.r, -120, self.angle(key), 10 * k), AMBER + (255,))
+            a = self.angle(key or 0)
+            tip, tail = self.polar(self.r - 16 * k, a), self.polar(-10 * k, a)
+            fill_path(cv, polyline_stroke([tail, tip], 3 * k), C_TEXT + (255,), 1.0 if key is not None else 0.3)
+            fill_path(cv, [circle(self.cx, self.cy, 7 * k)], C_TEXT + (255,))
+            draw_text(cv, self.cx, self.cy + 42 * k, "--" if key is None else str(key), 34 * k, (255, 255, 255, 255),
+                      bold=True, anchor="m")
+            draw_text(cv, self.cx, self.cy + 58 * k, "no GPS signal" if key is None else "km/h", 13 * k,
+                      (194, 199, 204, 255), anchor="m")
+            self.cache[key] = cv
+        return self.cache[key]
+
+
+class GMeter:
+    """The friction circle from the replay page: braking up, accelerating down, turns to the sides."""
+
+    def __init__(self, width: int, peak: float):
+        self.k = k = width / 220
+        self.w, self.h = width, int(258 * k)
+        self.gm = min(1.5, max(0.5, math.ceil(peak * 4) / 4))
+        self.cx, self.cy, self.r = 110 * k, 116 * k, 84 * k
+        self.face = cv = Canvas(self.w, self.h, (0, 0, 0, 0))
+        panel(cv, 0, 0, self.w, self.h, 12, HUD_BG, HUD_LINE)
+        g = 0.25
+        while g <= self.gm + 1e-9:
+            rr = g / self.gm * self.r
+            fill_path(cv, ring(self.cx, self.cy, rr, 1.5), (120, 126, 134, 255) if abs(g - self.gm) < 1e-9 else
+                      (74, 80, 88, 255))
+            draw_text(cv, self.cx + 4 * k, self.cy - rr + 13 * k, f"{g:.2f}", 11 * k, (138, 145, 153, 255))
+            g += 0.25
+        fill_path(cv, [rounded_rect(self.cx - self.r, self.cy - 0.75, 2 * self.r, 1.5, 0),
+                       rounded_rect(self.cx - 0.75, self.cy - self.r, 1.5, 2 * self.r, 0)], (74, 80, 88, 255))
+        lab = (194, 199, 204, 255)
+        draw_text(cv, self.cx, 20 * k, "braking", 14 * k, lab, anchor="m")
+        draw_text(cv, self.cx, self.cy + self.r + 20 * k, "accelerating", 14 * k, lab, anchor="m")
+        draw_text(cv, 6 * k, self.cy - 7 * k, "left", 14 * k, lab)
+        draw_text(cv, self.w - 6 * k, self.cy - 7 * k, "right", 14 * k, lab, anchor="r")
+        self.read_box = (int(8 * k), int(self.cy + self.r + 27 * k), int(self.w - 16 * k), int(26 * k))
+        self.cache: Dict[str, Canvas] = {}
+
+    def xy(self, gl: float, gt: float) -> Tuple[float, float]:
+        x, y = gt / self.gm, gl / self.gm
+        n = math.hypot(x, y)
+        if n > 1:
+            x, y = x / n, y / n
+        return self.cx + x * self.r, self.cy + y * self.r
+
+    @staticmethod
+    def words(gl: Optional[float], gt: Optional[float], gps: bool) -> str:
+        if not gps:
+            return "no GPS signal"
+        if gl is None:
+            return "--"
+        if max(abs(gl), abs(gt or 0)) < 0.05:
+            return "steady"
+        if abs(gl) >= abs(gt or 0):
+            return f"{abs(gl):.2f} g " + ("braking" if gl < 0 else "accelerating")
+        return f"{abs(gt):.2f} g turning " + ("left" if gt < 0 else "right")
+
+    def reading(self, text: str) -> Canvas:
+        if text not in self.cache:
+            x, y, w, h = self.read_box
+            cv = Canvas(w, h, HUD_BG)
+            draw_text(cv, w / 2, h * 0.75, text, 17 * self.k, (214, 211, 205, 255), anchor="m")
+            self.cache[text] = cv
+        return self.cache[text]
+
+
+class Field:
+    """A fixed box of text that changes (a clock, a distance), drawn once per value."""
+
+    def __init__(self, w: int, h: int, size: float, color, bg, bold: bool = False, anchor: str = "l"):
+        self.w, self.h, self.size, self.color, self.bg, self.bold, self.anchor = w, h, size, color, bg, bold, anchor
+        self.cache: Dict[str, Canvas] = {}
+
+    def __call__(self, text: str) -> Canvas:
+        if text not in self.cache:
+            cv = Canvas(self.w, self.h, self.bg)
+            x = {"l": 0, "m": self.w / 2, "r": self.w}[self.anchor]
+            draw_text(cv, x, self.h * 0.78, text, self.size, self.color, self.bold, self.anchor)
+            self.cache[text] = cv
+        return self.cache[text]
+
+
+def badge(text: str, fill, color, h: int = 46) -> Canvas:
+    size = h * 0.5
+    w = int(measure(text, size, True) + h * 0.9)
+    cv = Canvas(w, h, C_PANEL + (255,))
+    fill_path(cv, [rounded_rect(0, 0, w, h, h / 2)], fill + (255,))
+    draw_text(cv, w / 2, h * 0.68, text, size, color + (255,), bold=True, anchor="m")
+    return cv
+
+
+def fit_size(text: str, size: float, max_w: float, bold: bool) -> float:
+    while size > 12 and measure(text, size, bold) > max_w:
+        size -= 1
+    return size
+
+
+def nice_minutes(total_s: float, most: int = 6) -> int:
+    for m in (1, 2, 5, 10, 15, 30, 60, 120):
+        if total_s / 60 / m <= most:
+            return m
+    return 240
+
+
+@dataclass
+class SocialPiece:
+    front: Clip
+    f0: float
+    rear: Optional[Clip]
+    r0: float
+    secs: float
+    factor: float
+    start: dt.datetime
+    out: Path
+
+
+def paired_pieces(front: Pieces, rear: Pieces, a: dt.datetime, b: dt.datetime, factor: float, td: Path,
+                  tag: str) -> List[SocialPiece]:
+    """[a, b] cut wherever either camera moves to another clip, so each piece reads one clip from each."""
+    def spans(cover):
+        return [(c, c.start + dt.timedelta(seconds=t0), c.start + dt.timedelta(seconds=t1)) for c, t0, t1 in cover]
+    fs, rs = spans(front), spans(rear)
+    cuts = sorted({a, b} | {x for _, s, e in fs + rs for x in (s, e) if a < x < b})
+    out = []
+    for x, y in zip(cuts, cuts[1:]):
+        f = next((s for s in fs if s[1] <= x and y <= s[2]), None)
+        if not f or (y - x).total_seconds() < max(0.2, factor / SOC_FPS):
+            continue
+        r = next((s for s in rs if s[1] <= x and y <= s[2]), None)
+        out.append(SocialPiece(f[0], (x - f[0].start).total_seconds(), r[0] if r else None,
+                               (x - r[0].start).total_seconds() if r else 0.0, (y - x).total_seconds(), factor, x,
+                               td / f"{tag}_{len(out):03d}.mp4"))
+    return out
+
+
+_GOPS: Dict[Path, float] = {}
+
+
+def render_social_piece(pc: SocialPiece, cam_w: int, cam_h: int, pip_w: int, pip_h: int) -> bool:
+    """One piece of the camera picture, sped up, with the other camera in the corner."""
+    def source(c: Clip, t0: float, hw: List[str]) -> List[str]:
+        if c.path not in _GOPS:
+            _GOPS[c.path] = keyframe_interval(c)
+        keyframes = pc.factor >= SOC_FPS * _GOPS[c.path] * 1.05
+        return hw + (["-discard:v", "nokey", "-skip_frame", "nokey"] if keyframes else []) + [
+            "-ss", f"{t0:.3f}", "-t", f"{pc.secs:.3f}", "-i", str(c.path)]
+
+    speed = f"setpts=(PTS-STARTPTS)/{pc.factor:.4f},fps={SOC_FPS}"
+    graph = f"[0:v]{speed},scale={cam_w}:{cam_h}:flags=lanczos,format=yuv420p[v]"
+    if pc.rear:
+        graph = (f"[0:v]{speed},scale={cam_w}:{cam_h}:flags=lanczos[f];"
+                 f"[1:v]{speed},scale={pip_w}:{pip_h},pad={pip_w + 6}:{pip_h + 6}:3:3:color=0xd8d8d8[r];"
+                 f"[f][r]overlay={cam_w - pip_w - 22}:16:eof_action=pass,format=yuv420p[v]")
+    for hw in ([hwaccel_args(), []] if hwaccel_args() else [[]]):
+        args = source(pc.front, pc.f0, hw) + (source(pc.rear, pc.r0, hw) if pc.rear else [])
+        ok, err = run_ffmpeg(args + ["-filter_complex", graph, "-map", "[v]", "-an"] + film_encoder(False) +
+                             [str(pc.out)])
+        if ok and pc.out.exists() and media_duration(pc.out) > 0:
+            return True
+    warn(f"skipped part of {pc.front.path.name}: {err.strip()[:200]}")
+    return False
+
+
+def cmd_social(args) -> int:
+    require_ffmpeg()
+    paths = [Path(p).expanduser() for p in args.paths]
+    clips, _ = scan(paths)
+    lo = parse_when(args.start, clips) if args.start else None
+    hi = parse_when(args.end, clips) if args.end else None
+    if lo and hi and hi <= lo:
+        die("--to must be after --from")
+    trips = group_trips(clips, args.gap, ("normal",))
+    if args.drive:
+        trips = [t for t in trips if t.index in args.drive]
+    hide = dt.timedelta(minutes=max(0.0, args.hide_ends or 0.0))
+    found = []
+    for t in trips:
+        ws = max([t.start + hide] + ([lo] if lo else []))
+        we = min([t.end - hide] + ([hi] if hi else []))
+        if (we - ws).total_seconds() >= 2:
+            found.append((t, ws, we))
+    if not found:
+        die("no drive to make a video of" + (" in that time" if lo or hi else "") +
+            (" after leaving out the ends" if hide else ""))
+    if len(found) > 1:
+        die(f"{len(found)} drives match. Choose one with --drive N or --from/--to:\n" +
+            "\n".join(f"  {t.index}: {t.label()} ({human_dur(t.duration)})" for t, _, _ in found))
+    t, ws, we = found[0]
+    cam = args.camera if args.camera != "auto" else t.cameras[0]
+    if cam not in t.cameras:
+        die(f"drive {t.index} has no {cam} camera footage (it has: {', '.join(t.cameras)})")
+    other = None if args.no_pip else next((c for c in t.cameras if c != cam), None)
+    front = coverage(t.camera_clips(cam), ws, we)
+    rear = coverage(t.camera_clips(other), ws, we) if other else []
+    near = [p for p in trip_gps(t) if ws - dt.timedelta(seconds=3) <= p.time <= we + dt.timedelta(seconds=3)]
+    pts = [p for p in near if ws <= p.time <= we]
+    if len(pts) < 2:
+        die("this needs the GPS track the camera records in its videos (for the gauges and the map), and there "
+            "isn't one here. `film` makes a video without it.")
+
+    # The plan, as `film` makes it: a timelapse, with chosen moments in real time and long stops left out.
+    keeps = sorted(parse_keep(k, t.clips) for k in (args.keep or []))
+    keeps = [(max(a, ws), min(b, we)) for a, b in keeps if b > ws and a < we]
+    spans = [(ws, we)]
+    for k in keeps:
+        spans = subtract(spans, k)
+    if not args.keep_stops:
+        for s in long_stops(pts, 60):
+            spans = subtract(spans, s)
+
+    def covered(a: dt.datetime, b: dt.datetime) -> float:
+        return sum(max(0.0, (min(c.start + dt.timedelta(seconds=t1), b) -
+                             max(c.start + dt.timedelta(seconds=t0), a)).total_seconds()) for c, t0, t1 in front)
+
+    plan = sorted([("tl", a, b) for a, b in spans] + [("rt", a, b) for a, b in keeps], key=lambda it: it[1])
+    tl = sum(covered(a, b) for kind, a, b in plan if kind == "tl")
+    rt = sum(covered(a, b) for kind, a, b in plan if kind == "rt")
+    budget = args.length - rt
+    if tl and budget < 5:
+        warn(f"--length {args.length:g} leaves under 5 s for the rest of the drive after the real-time moments")
+        budget = 5
+    factor = max(1.0, tl / budget) if tl else 1.0
+
+    # Layout, top to bottom: title, camera (gauges on it), a bar, the speed chart, then a map that follows the car.
+    ref = front[0][0].video or {}
+    src_w, src_h = int(ref.get("width") or 1920), int(ref.get("height") or 1080)
+    cam_h = min(1000, int(SOC_W * src_h / src_w) // 2 * 2)
+    cam_y = 216
+    bar_y = cam_y + cam_h
+    chart_y = bar_y + 84
+    map_y = chart_y + 206
+    map_h = SOC_H - map_y
+    pip_w = 324 if other else 0
+    rref = (rear[0][0].video or {}) if rear else {}
+    pip_h = int(pip_w * int(rref.get("height") or 9) / int(rref.get("width") or 16)) // 2 * 2
+
+    title = args.title or "Drive"
+    top = max(p.speed_kmh for p in pts)
+    km = track_distance_km(pts)
+    out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "social"))
+    out = out_dir / f"{ws:%Y-%m-%d_%H-%M}_{slugify(title)}_vertical.mp4"
+    n = 2
+    while out.exists():
+        out = out_dir / f"{ws:%Y-%m-%d_%H-%M}_{slugify(title)}_vertical-{n}.mp4"
+        n += 1
+    info(f"Making a vertical video of drive {t.index}, {ws:%Y-%m-%d %H:%M:%S}-{we:%H:%M:%S}, from the {cam} camera" +
+         (f" with the {other} camera in the corner" if other else ""))
+    info(f"  timelapse at {factor:.0f}x" + (f", plus {len(keeps)} moment(s) in real time ({human_dur(rt)})"
+                                            if keeps else "") + "; this re-encodes the video")
+
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".social-") as tdir:
+        td = Path(tdir)
+        pieces: List[SocialPiece] = []
+        for k, (kind, a, b) in enumerate(plan):
+            f = 1.0 if kind == "rt" else factor
+            info(f"  {a:%H:%M:%S}-{b:%H:%M:%S}  {'real time' if kind == 'rt' else f'{f:.0f}x'}")
+            pieces += paired_pieces(front, rear, a, b, f, td, f"p{k:03d}")
+        info(f"  rendering {len(pieces)} piece(s) of footage ...")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            ok = list(pool.map(lambda pc: render_social_piece(pc, SOC_W, cam_h, pip_w, pip_h), pieces))
+        pieces = [pc for pc, good in zip(pieces, ok) if good]
+        if not pieces:
+            die("none of the footage could be rendered")
+        timeline, o = [], 0.0                     # (start in the video, length, seconds into the drive, seconds of it)
+        for pc in pieces:
+            d = media_duration(pc.out)
+            timeline.append((o, d, (pc.start - ws).total_seconds(), pc.secs, pc.factor))
+            o += d
+        total = o
+        frames = int(total * SOC_FPS)
+
+        info("  drawing the gauges, chart and map ...")
+        track = Track(near, ws)
+        peak = max([abs(v) for g in track.g if g for v in g] + [0.0])
+        speedo = Speedo(280, top)
+        gmeter = GMeter(240, peak)
+        mp, z, mox, moy, loaded = follow_map(pts, SOC_W, map_h, not args.no_map, td)
+        if not args.no_map and not loaded:
+            warn("map tiles couldn't load (offline?), so the route is drawn on its own")
+
+        base = Canvas(SOC_W, SOC_H, C_BG + (255,))
+        base.rect(0, cam_y, SOC_W, cam_h, (0, 0, 0, 0))
+        # title and the drive's numbers
+        size = fit_size(title, 60, SOC_W - 80, True)
+        draw_text(base, 40, 118, title, size, C_TEXT + (255,), bold=True)
+        parts = [(f"{ws:%d %b %Y}, {ws:%H:%M}-{we:%H:%M}", True), ("   ", False),
+                 (f"{km:.1f} km" if km < 100 else f"{km:.0f} km", True), ("   top speed ", False),
+                 (f"{top:.0f} km/h", True)]
+        line = "".join(s for s, _ in parts)
+        size = fit_size(line, 32, SOC_W - 80, True)
+        x = 40.0
+        for s, strong in parts:
+            x += draw_text(base, x, 174, s, size, (C_TEXT if strong else C_MUTED) + (255,), bold=strong)
+        # the G-force meter (its face; the dot moves) on the camera picture
+        gx, gy = 16, cam_y + 16
+        base.paste(gx, gy, gmeter.w, gmeter.h, bytes(gmeter.face.px))
+        sx, sy = (SOC_W - speedo.w) // 2, cam_y + 16
+        # the bar under the picture
+        base.rect(0, bar_y, SOC_W, 84, C_PANEL + (255,))
+        clock = Field(170, 50, 34, C_TEXT + (255,), C_PANEL + (255,), bold=True, anchor="r")
+        dist = Field(170, 50, 30, C_MUTED + (255,), C_PANEL + (255,), anchor="r")
+        badges = {f: badge(f"{f:.0f}× timelapse" if f > 1.01 else "real time",
+                           AMBER if f > 1.01 else (52, 57, 64), (26, 26, 26) if f > 1.01 else C_TEXT)
+                  for f in {pc.factor for pc in pieces}}
+        # the speed chart
+        px0, px1, py0, py1 = 78, SOC_W - 28, chart_y + 54, chart_y + 206 - 44
+        dur = (we - ws).total_seconds()
+        vmax = speedo.max
+        draw_text(base, 28, chart_y + 34, "SPEED", 19, C_MUTED + (255,), bold=True)
+        step = 50 if vmax > 200 else 40 if vmax > 100 else 20
+        for v in range(0, vmax + 1, step):
+            y = py1 - (py1 - py0) * v / vmax
+            base.rect(px0, int(y), px1 - px0, 1, C_LINE + (255,))
+            draw_text(base, px0 - 12, y + 6, str(v), 18, C_MUTED + (255,), anchor="r")
+        m = nice_minutes(dur)
+        first = ws.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+        first += dt.timedelta(minutes=(-first.minute) % m)
+        tick = first
+        while tick <= we:
+            x = px0 + (px1 - px0) * (tick - ws).total_seconds() / dur
+            base.rect(int(x), py1, 1, 6, C_MUTED + (255,))
+            draw_text(base, x, py1 + 30, f"{tick:%H:%M}", 18, C_MUTED + (255,), anchor="m")
+            tick += dt.timedelta(minutes=m)
+
+        def cx(s: float) -> float:
+            return px0 + (px1 - px0) * min(1.0, max(0.0, s / dur))
+
+        cs = [((p.time - ws).total_seconds(), p.speed_kmh) for p in pts]
+        runs, gaps = [[cs[0]]], []
+        for a, b in zip(cs, cs[1:]):
+            if b[0] - a[0] > NO_GPS_SECONDS:
+                gaps.append((a[0], b[0]))
+                runs.append([])
+            runs[-1].append(b)
+        if cs[0][0] > NO_GPS_SECONDS:
+            gaps.insert(0, (0.0, cs[0][0]))
+        if dur - cs[-1][0] > NO_GPS_SECONDS:
+            gaps.append((cs[-1][0], dur))
+        for a, b in gaps:
+            fill_path(base, [rounded_rect(cx(a), py0, cx(b) - cx(a), py1 - py0, 0)], C_MUTED + (30,))
+            if cx(b) - cx(a) > 70:
+                draw_text(base, (cx(a) + cx(b)) / 2, py1 - 10, "no GPS", 16, C_MUTED + (255,), anchor="m")
+        line_pts = [[(cx(s), py1 - (py1 - py0) * min(v, vmax) / vmax) for s, v in r] for r in runs if len(r) > 1]
+        fill_path(base, [_clockwise(r + [(r[-1][0], py1), (r[0][0], py1)]) for r in line_pts], AMBER + (56,))
+        fill_path(base, [c for r in line_pts for c in polyline_stroke(r, 3)], AMBER + (255,))
+        # the map: the window onto the big map is copied in each frame; these sit on top
+        attribution = Field(int(measure("Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors",
+                                        15) + 16) if loaded else 10, 26, 15, C_MUTED + (255,), C_BG + (255,))
+        attr = attribution("Tiles © Esri — Esri, HERE, Garmin, © OpenStreetMap contributors" if loaded
+                           else "")
+        mini_w, mini_h = 190, 240
+        mini = Canvas(mini_w, mini_h, C_PANEL + (255,))
+        fill_path(mini, [rounded_rect(0, 0, mini_w, mini_h, 0), rounded_rect(1.5, 1.5, mini_w - 3, mini_h - 3, 0)[::-1]],
+                  (255, 255, 255, 40))
+        wxy = [world_px(p.lat, p.lon, 12) for p in pts]
+        wx0, wx1 = min(x for x, _ in wxy), max(x for x, _ in wxy)
+        wy0, wy1 = min(y for _, y in wxy), max(y for _, y in wxy)
+        msc = min((mini_w - 32) / max(wx1 - wx0, 1e-6), (mini_h - 32) / max(wy1 - wy0, 1e-6))
+        mox0 = (mini_w - (wx1 - wx0) * msc) / 2
+        moy0 = (mini_h - (wy1 - wy0) * msc) / 2
+
+        def mini_xy(lat: float, lon: float) -> Tuple[float, float]:
+            x, y = world_px(lat, lon, 12)
+            return mox0 + (x - wx0) * msc, moy0 + (y - wy0) * msc
+
+        fill_path(mini, polyline_stroke([mini_xy(p.lat, p.lon) for p in pts], 3), AMBER + (230,))
+        fill_path(mini, [circle(*mini_xy(pts[0].lat, pts[0].lon), 5)], C_TEAL + (255,))
+        fill_path(mini, [circle(*mini_xy(pts[-1].lat, pts[-1].lon), 5)], C_RED + (255,))
+        mini_x, mini_y = SOC_W - mini_w - 16, map_y + 16
+        marker, marker_off = sprite_pixels(dot(11, AMBER + (255,), edge_w=4), 17, 17), \
+            sprite_pixels(dot(10, C_MUTED + (255,), (255, 255, 255, 130), 3), 15, 15)
+        gdot, trail = sprite_pixels(dot(8.5, AMBER + (255,)), 13, 13), sprite_pixels(dot(3.5, AMBER + (255,), None), 5, 5)
+        mdot = sprite_pixels(dot(5.5, (255, 255, 255, 255), AMBER + (255,), 2.5), 10, 10)
+        note_cv = Canvas(int(measure("no GPS signal", 24, True) + 36), 44, (0, 0, 0, 0))
+        fill_path(note_cv, [rounded_rect(0, 0, note_cv.w, 44, 22)], (14, 16, 19, 210))
+        draw_text(note_cv, note_cv.w / 2, 30, "no GPS signal", 24, C_TEXT + (255,), bold=True, anchor="m")
+        note = sprite_pixels(note_cv, note_cv.w / 2, 0)
+        mark_y = map_y + int(map_h * 0.45)
+        base_px = bytes(base.px)
+
+        info(f"  putting it together ({human_dur(total)}, {frames} frames) ...")
+        lst = td / "list.txt"
+        lst.write_text("ffconcat version 1.0\n" + "".join(f"file {concat_escape(pc.out)}\n" for pc in pieces))
+        inputs = ["-f", "concat", "-safe", "0", "-i", str(lst), "-f", "rawvideo", "-pix_fmt", "rgba",
+                  "-s", f"{SOC_W}x{SOC_H}", "-framerate", str(SOC_FPS), "-i", "-"]
+        audio = ["-an"]
+        if args.music:
+            music = Path(args.music).expanduser()
+            if not music.exists():
+                die(f"music file not found: {music}")
+            inputs += ["-stream_loop", "-1", "-i", str(music)]
+            audio = ["-map", "2:a:0", "-af", f"afade=t=in:d=1,afade=t=out:st={max(0.0, total - 3):.2f}:d=3",
+                     "-c:a", "aac", "-b:a", "192k"]
+        tmp_out = out.with_name(f".{out.name}.partial.mp4")
+        graph = (f"[0:v]fps={SOC_FPS},setpts=N/{SOC_FPS}/TB,pad={SOC_W}:{SOC_H}:0:{cam_y}[c];"
+                 f"[c][1:v]overlay=0:0:shortest=1,format=yuv420p[v]")
+        proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"] + inputs +
+                                ["-filter_complex", graph, "-map", "[v]"] + audio + film_encoder(True) +
+                                ["-r", str(SOC_FPS), "-frames:v", str(frames), "-t", f"{frames / SOC_FPS:.3f}",
+                                 "-map_metadata", "-1", "-movflags", "+faststart", str(tmp_out)],
+                                stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        k = 0
+        try:
+            for n in range(frames):
+                tt = n / SOC_FPS
+                while k + 1 < len(timeline) and tt >= timeline[k + 1][0]:
+                    k += 1
+                o0, d, s0, secs, f = timeline[k]
+                s = s0 + min(1.0, max(0.0, (tt - o0) / d)) * secs if d > 0 else s0
+                lat, lon, v, gl, gt, km_now, gps = track.at(s)
+                fr = bytearray(base_px)
+                # map
+                wx, wy = world_px(lat, lon, z)
+                vx, vy = int(round(wx - mox - SOC_W / 2)), int(round(wy - moy - (mark_y - map_y)))
+                vx, vy = max(0, min(mp.w - SOC_W, vx)), max(0, min(mp.h - map_h, vy))
+                row = SOC_W * 4
+                for yy in range(map_h):
+                    so = ((vy + yy) * mp.w + vx) * 4
+                    o = ((map_y + yy) * SOC_W) * 4
+                    fr[o:o + row] = mp.px[so:so + row]
+                mx, my = int(round(wx - mox - vx)), map_y + int(round(wy - moy - vy))
+                stamp(fr, marker if gps else marker_off, mx, my)
+                if not gps:
+                    stamp(fr, note, mx, my + 26)
+                blit(fr, mini, mini_x, mini_y)
+                ux, uy = mini_xy(lat, lon)
+                stamp(fr, mdot, mini_x + int(ux), mini_y + int(uy), 1.0 if gps else 0.5)
+                blit(fr, attr, 16, map_y + 14)
+                # gauges
+                blit(fr, speedo.at(v if gps else None), sx, sy)
+                if gps:
+                    for j in range(20, 0, -1):
+                        q = track.at(s - j * 0.5)
+                        if q[6] and q[3] is not None:
+                            tx, ty = gmeter.xy(q[3], q[4] or 0)
+                            stamp(fr, trail, gx + int(tx), gy + int(ty), 0.55 * (1 - j / 21))
+                    if gl is not None:
+                        dx, dy = gmeter.xy(gl, gt or 0)
+                        stamp(fr, gdot, gx + int(dx), gy + int(dy))
+                rb = gmeter.read_box
+                blit(fr, gmeter.reading(GMeter.words(gl, gt, gps)), gx + rb[0], gy + rb[1])
+                # the bar: speed-up, distance, clock
+                bd = badges[f]
+                blit(fr, bd, 24, bar_y + (84 - bd.h) // 2)
+                now = ws + dt.timedelta(seconds=s + 0.5)           # to the nearest second
+                blit(fr, clock(f"{now:%H:%M:%S}"), SOC_W - 24 - clock.w, bar_y + 16)
+                blit(fr, dist(f"{km_now:.1f} km"), SOC_W - 24 - clock.w - 24 - dist.w, bar_y + 16)
+                # where we are on the chart
+                x = int(cx(s))
+                for yy in range(py0 - 6, py1 + 1):
+                    o = (yy * SOC_W + x) * 4
+                    fr[o:o + 8] = b"\xff\xff\xff\xff\xff\xff\xff\xff"
+                proc.stdin.write(fr)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        err = proc.stderr.read().decode(errors="replace")
+        proc.wait()
+        if proc.returncode != 0 or not tmp_out.exists():
+            if tmp_out.exists():
+                tmp_out.unlink()
+            die(f"couldn't make the video: {err.strip()[:300]}")
+        os.replace(tmp_out, out)
+    info(f"\nDone: {out}  ({human_dur(media_duration(out))}, {human_size(out.stat().st_size)}, {SOC_W}x{SOC_H})")
+    info("It has no audio" + (" but your music" if args.music else "") + ", GPS track or metadata, but the picture "
+         "shows the route, the times and the speeds (and the camera's stamp shows the position). "
+         + ("" if args.hide_ends else "Use --hide-ends 5 to leave out where the drive starts and ends. ") +
+         ("The map is from Esri." if loaded else ""))
+    if args.music:
+        info("Make sure you have the right to use the music if you post the video.")
+    return 0
+
+
 # --------------------------------------------------------------------------- CLI
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3869,6 +4937,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/films)")
     sp.set_defaults(func=cmd_film)
+
+    sp = sub.add_parser("social", help="a vertical video for Reels, Shorts or TikTok: the drive with a speedometer, "
+                                       "G-force meter, speed chart and a map that follows the car")
+    paths_arg(sp)
+    sp.add_argument("--drive", type=int, nargs="+", help="the drive (number from: trips --list)")
+    sp.add_argument("--from", dest="start", help='start time, e.g. "2026-11-19 16:58" (default: start of the drive)')
+    sp.add_argument("--to", dest="end", help="end time (default: end of the drive)")
+    sp.add_argument("--hide-ends", type=float, metavar="MIN",
+                    help="leave out the first and last MIN minutes of the drive (where you live, for example)")
+    sp.add_argument("--length", type=float, default=45, help="length of the video in seconds (default 45)")
+    sp.add_argument("--keep", action="append", metavar="TIME[+SECONDS]",
+                    help='play this moment in real time, e.g. "16:59:10+10" (default 15 s). Repeat for more')
+    sp.add_argument("--title", help='title at the top (default "Drive")')
+    sp.add_argument("--music", help="an audio file to play under the video (looped and faded out)")
+    sp.add_argument("--camera", default="auto", choices=["auto", "front", "rear", "interior", "unknown"],
+                    help="the main camera (default: front, or the only one)")
+    sp.add_argument("--no-pip", action="store_true", help="don't show the other camera in the corner")
+    sp.add_argument("--keep-stops", action="store_true", help="don't leave out stops of a minute or more")
+    sp.add_argument("--no-map", action="store_true", help="don't download map tiles; draw the route on its own")
+    sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
+    sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/social)")
+    sp.set_defaults(func=cmd_social)
 
     sp = sub.add_parser("health", help="check a card: recording gaps, damaged clips, the clock, how long it lasts")
     paths_arg(sp)

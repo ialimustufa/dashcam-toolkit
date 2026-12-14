@@ -1,6 +1,6 @@
 ---
 name: dashcam-toolkit
-description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import a card with verified copies, check a card for gaps, damaged clips and a wrong clock, join clips into one video per drive with live speed subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map, make a short road-trip film, read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or a road-trip video, or wants to remove the audio from car videos, even if they don't name the skill.
+description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import a card with verified copies, check a card for gaps, damaged clips and a wrong clock, join clips into one video per drive with live speed subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map, make a short road-trip film or a vertical video for Reels, Shorts and TikTok, read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or a road-trip or social media video, or wants to remove the audio from car videos, even if they don't name the skill.
 compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). No Python packages needed.
 ---
 
@@ -8,7 +8,7 @@ compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows)
 
 One command-line tool, `scripts/dashcam.py` (in the same folder as this SKILL.md file), covers the common dashcam jobs.
 
-- **It is lossless.** It uses ffmpeg stream copy for joining, cutting and stripping, so the picture stays exactly what the camera recorded. Joining 3 clips (1.4 GB) takes about 2 seconds. Only the film and a blurred stamp are re-encoded.
+- **It is lossless.** It uses ffmpeg stream copy for joining, cutting and stripping, so the picture stays exactly what the camera recorded. Joining 3 clips (1.4 GB) takes about 2 seconds. Only the films and a blurred stamp are re-encoded.
 - **It decodes the camera's hidden GPS track.** This gives speed, heading and route without the maker's app.
 - **It never changes the original files** unless the user explicitly asks for that.
 
@@ -63,6 +63,7 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 | Find close calls, hard braking or swerves, especially ones the camera didn't save | `nearmiss FOLDER` (`--clips` to cut each one, `--reel` for one video of all of them) |
 | Replay a drive with the route on a map and a speed chart | `replay FOLDER` (one `.html` page per drive, next to the joined videos) |
 | A short video of a drive or road trip to watch or share | `film FOLDER` (2 minutes by default; see "Road-trip film" below) |
+| A vertical video of a drive for Instagram Reels, YouTube Shorts or TikTok | `social FOLDER --drive N` (45 s by default; see "Vertical video" below) |
 | Check the card or camera: missing footage, damaged clips, wrong date, how long the card lasts | `health CARD` |
 | See what the G-sensor / emergency button saved | `events FOLDER` (`--collect` to copy them out) |
 | Send footage to insurance, police or a lawyer | `pack FOLDER --at "..." --note "..." --zip` |
@@ -135,6 +136,18 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 - Speed: about 1 minute of rendering per 10 minutes of 5 MP footage on a recent Mac. Above about 30x it decodes only keyframes, so long road trips render quickly. Run long ones in the background.
 - One camera per film (`--camera rear` for the rear one).
 
+## Vertical video for social media
+
+`social FOLDER` makes a 1080x1920 video of one drive, laid out like the replay page: the title, date, distance and top speed at the top; the camera with the G-force meter (top left), the speedometer (top) and the other camera (top right) on it; a bar with the speed-up, the distance so far and the clock; the speed chart with a moving line; and a map that follows the car, with the whole route in a corner. Tunnels show "no GPS signal". It needs the camera's GPS track; without one, use `film`.
+
+1. **One drive:** `--drive N` or `--from`/`--to`. If several match it lists them; ask the user which.
+2. **Privacy first:** unless the user says otherwise, add `--hide-ends 5` so the video doesn't show where the drive starts and ends (usually home). The picture shows the route, times and speeds, and the camera's stamp shows the position; tell the user before they post it.
+3. **Moments in real time**, picked as for `film` with `sheet`: `--keep "TIME+SECONDS"`. One or two is plenty for 45 s (`--length`).
+4. **Run it** (it takes a few minutes; run it in the background) and report the path, length and the speed-up it printed.
+
+- `--title`, `--music FILE` (the user's own file; remind them about the rights), `--camera rear` (rear as the main picture), `--no-pip`, `--no-map` (no Esri map tiles: the route on its own, works offline), `--keep-stops`.
+- No audio unless `--music`, no GPS track, no metadata. H.264, 30 fps, about 5 Mb/s (28 MB for 45 s).
+
 ## Card health
 
 `health CARD` checks a card (or a folder copied from one) and prints a verdict:
@@ -182,7 +195,7 @@ It also says how much space an hour of driving takes, how many hours the card ho
   - Cuts start on a keyframe. Dashcams write one every second, so a cut can begin up to a second before the requested time.
 - **Re-encoded:**
   - `privacy --blur-stamp`. It uses the hardware encoder on a Mac and x265/x264 elsewhere, at the source bitrate.
-  - `film`, which is H.264 at about 7 Mb/s, made for watching and sharing.
+  - `film` and `social`, which are H.264 at 5-7 Mb/s, made for watching and sharing.
 
   Say so when you use either.
 - **Emergency clips fill gaps in joined drives.** 70mai cameras stop the normal recording while they save an emergency clip, leaving about 24 s missing from `Normal/` each time. `trips`, `replay` and `film` cut the missing part out of the emergency clip and join it in (up to a second repeats at the join). The output says "N of them emergency footage filling a gap".

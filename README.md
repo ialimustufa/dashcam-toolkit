@@ -1,6 +1,6 @@
 # dashcam-toolkit
 
-**Turn a dashcam's SD card into something useful:** whole drives instead of 3-minute pieces, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of each drive on a map, a two-minute film of a road trip, evidence packs for insurance, a health check for the card, and clips that are safe to share.
+**Turn a dashcam's SD card into something useful:** whole drives instead of 3-minute pieces, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of each drive on a map, a two-minute film of a road trip, a vertical video for Reels and Shorts, evidence packs for insurance, a health check for the card, and clips that are safe to share.
 
 dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, OpenAI Codex, Cursor, GitHub Copilot, Gemini CLI and 12 more AI agents. It's also a standalone command-line tool you can run yourself.
 
@@ -10,7 +10,7 @@ dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, Ope
 [![Docs](https://img.shields.io/badge/docs-ialimustufa.github.io-f5b301)](https://ialimustufa.github.io/dashcam-toolkit/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-blue)](https://agentskills.io)
 
-- **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds. Only the road-trip film and a blurred stamp are re-encoded.
+- **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds. Only the films and a blurred stamp are re-encoded.
 - **Reads the hidden GPS track.** You get speed, heading and route without the maker's app: as live subtitles in every joined video, as a map replay, and as GPX for Google Earth, Strava or any map tool.
 - **Finds what you didn't save.** It spots hard braking and swerves in the GPS track, and your agent can look through contact sheets of the footage to find "the bit where the bus cut me off".
 - **Catches a failing card early.** It finds gaps in the recording, damaged clips and a wrong clock before you need the footage.
@@ -50,6 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 | *"Did I have any close calls this week?"* | Hard braking, sharp acceleration, sharp turns and swerves found from the GPS track, strongest first, each marked as saved by the camera or not. It can cut each one and join them into a reel. |
 | *"Show me yesterday's drive on a map"* | A page per drive: the video (both cameras), a dot moving along the route on a map, a speedometer, a G-force meter and a chart, all in sync. Click anywhere on the map or chart to jump there. `--share` makes one you can put online. |
 | *"Make a 2-minute film of our Goa trip, with the ghat road in real time"* | A title card, the drives as a timelapse, the moments you (or the agent) picked at normal speed, and the route drawn at the end. Long stops are left out, the stamp with your position is cropped off, and you can add music. |
+| *"Make a vertical video of last night's drive for Instagram"* | A 1080x1920 video for Reels, Shorts or TikTok laid out like the replay page: the G-force meter, speedometer and rear camera on the video, a speed chart and a map that follows the car. A timelapse with the moments you pick in real time. |
 | *"Is my dashcam card OK?"* | Clips that can't be read, gaps in the recording while driving, clips cut short, a wrong clock, and how many hours of driving the card holds before it loops. |
 | *"Get me the clip from 4:57 pm yesterday, 30 seconds either side"* | A cut from every camera, plus a still frame. Clip boundaries are handled for you. It also prints your speed and location at that moment. |
 | *"What did the G-sensor save?"* | A list of emergency clips with time, speed and place. It can collect them into one folder per event. |
@@ -90,6 +91,7 @@ python3 scripts/dashcam.py nearmiss ~/Dashcam --reel                 # hard brak
 python3 scripts/dashcam.py sheet ~/Dashcam --from "2026-11-19 16:58" --to "2026-11-19 17:00" --every 2
 python3 scripts/dashcam.py replay ~/Dashcam                          # a map + video + speed page per drive
 python3 scripts/dashcam.py film ~/Dashcam --title "Goa 2026" --keep "2026-11-19 16:59:10+20" --music song.mp3
+python3 scripts/dashcam.py social ~/Dashcam --drive 3 --hide-ends 5 --title "Sea Link at night"  # vertical video
 python3 scripts/dashcam.py health /Volumes/SDCARD                    # gaps, damaged clips, clock, hours it holds
 python3 scripts/dashcam.py privacy ~/Dashcam/2026-11-19 --blur-stamp # shareable copies
 ```
@@ -182,7 +184,7 @@ Have a different camera? Sample clips make it easy to add. See [references/forma
 
 - **Joining** uses ffmpeg's concat demuxer and **cutting** uses stream copy. Neither decodes the video. The tests check that the joined file's video packets are identical (framemd5) to the camera's.
 - **Cuts start on a keyframe.** Dashcams write one every second, so a cut can start up to a second before the time you asked for.
-- **Two things re-encode, because they have to make new pictures:** `privacy --blur-stamp` (at the source bitrate, with the hardware encoder on a Mac) and `film` (H.264 for watching and sharing). Neither is meant as evidence.
+- **Two things re-encode, because they have to make new pictures:** `privacy --blur-stamp` (at the source bitrate, with the hardware encoder on a Mac) and `film` and `social` (H.264 for watching and sharing). None is meant as evidence.
 - **ffmpeg can't copy the camera's hidden GPS track**, so joined and cut files get a subtitle track with the speed, heading and position instead (the video itself is untouched), and the route is saved as a `.gpx` file. The speed/location stamp drawn on the picture is always kept.
 
 ## Privacy

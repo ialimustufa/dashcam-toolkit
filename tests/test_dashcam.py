@@ -195,6 +195,29 @@ def track(speeds, headings=None, start=dt.datetime(2026, 11, 19, 16, 0, 0), gap_
     return pts
 
 
+class TestDrawing(unittest.TestCase):
+    def test_text_and_shapes(self):
+        cv = dashcam.Canvas(200, 60, (0, 0, 0, 0))
+        self.assertGreater(dashcam.draw_text(cv, 10, 45, "Drive 42", 36, (255, 255, 255, 255), bold=True), 60)
+        alphas = cv.px[3::4]
+        self.assertGreater(sum(1 for a in alphas if a == 255), 150)
+        if dashcam.get_font(True):                  # a TrueType font gives smooth edges
+            self.assertTrue(any(0 < a < 255 for a in alphas))
+        cv = dashcam.Canvas(40, 40, (0, 0, 0))
+        dashcam.fill_path(cv, dashcam.ring(20, 20, 12, 4), (255, 255, 255))
+        self.assertEqual(cv.px[(20 * 40 + 20) * 3], 0)          # the hole in the middle
+        self.assertEqual(cv.px[(20 * 40 + 32) * 3], 255)        # on the ring
+
+    def test_track_with_a_gap(self):
+        pts = track([50] * 6, gap_after=2)                       # 3 points, 11 s without GPS, 3 more
+        tr = dashcam.Track(pts, pts[0].time)
+        self.assertTrue(tr.at(1.5)[6])
+        self.assertAlmostEqual(tr.at(1.5)[2], 50)
+        self.assertFalse(tr.at(7)[6])                            # in the gap: a position, but no GPS
+        self.assertFalse(tr.at(-5)[6])
+        self.assertGreater(tr.at(20)[5], tr.at(1)[5])           # distance so far
+
+
 class TestNearMiss(unittest.TestCase):
     def find(self, *args, **kw):
         return dashcam.find_manoeuvres(track(*args, **kw))[0]
@@ -556,6 +579,26 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(stream_types(film2), ["video", "audio"])
         # title 4 + 10 s of drive at 1x (the shortest allowed) + 2 s kept + route 5
         self.assertAlmostEqual(duration(film2), 21, delta=1.0)
+
+    def test_social(self):
+        out = self.out("social")
+        r = run("social", self.card, "--length", "4", "--no-map", "--out", out, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("2 drives match", r.stderr)
+        r = run("social", self.card, "--drive", "1", "--length", "8", "--keep", "16:54:06+1", "--title", "Test drive",
+                "--no-map", "--out", out)
+        video = out / "2026-11-19_16-54_test-drive_vertical.mp4"
+        self.assertTrue(video.exists(), r.stdout + r.stderr)
+        self.assertIn("real time", r.stdout)
+        v = ffprobe_json(video)["streams"]
+        self.assertEqual([s["codec_type"] for s in v], ["video"])
+        self.assertEqual((v[0]["codec_name"], v[0]["width"], v[0]["height"]), ("h264", 1080, 1920))
+        self.assertAlmostEqual(duration(video), 8, delta=0.6)
+        frame = subprocess.run(["ffmpeg", "-v", "error", "-ss", "2", "-i", str(video), "-frames:v", "1",
+                                "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+        amber = sum(1 for i in range(0, len(frame), 3)
+                    if frame[i] > 200 and 140 < frame[i + 1] < 215 and frame[i + 2] < 70)
+        self.assertGreater(amber, 2000)            # the speedometer, the chart and the route are drawn
 
     def test_health(self):
         card = self.tmp / "health-card"

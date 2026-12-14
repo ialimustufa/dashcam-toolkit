@@ -219,6 +219,33 @@ Options:
 - `--keep-stops`: don't leave out stops.
 - `--gap MIN`, `--out DIR`.
 
+## social PATHS
+
+A vertical video (1080x1920, 30 fps) of one drive for Reels, Shorts or TikTok, `dashcam-output/social/<date>_<time>_<title>_vertical.mp4`, laid out like the replay page:
+- **Top:** the title, then the date and time, distance and top speed.
+- **The camera picture** at full width, with the G-force meter (top left; the dot and a 10 s trail), the speedometer (top) and the other camera (top right) on it.
+- **A bar:** "21x timelapse" or "real time", the distance so far and the clock.
+- **The speed chart** for the whole window, no-GPS stretches shaded, with a line at the current moment.
+- **A map that follows the car** (Esri dark map, zoomed so the route spans about two screens), the route in amber, dashed across gaps, with a small map of the whole route in the corner. Without GPS the marker greys out and says "no GPS signal".
+
+How it's made:
+- **The plan** is the same as `film`'s: the window minus long stops and the `--keep` moments, one speed-up so it comes out at `--length`. Each piece of footage is rendered with the other camera already in the corner, then joined.
+- **The dashboard is drawn by the tool**, frame by frame: text with a small TrueType reader (Arial, DejaVu Sans or Liberation Sans; the pixel font if none is found) and anti-aliased shapes, piped to ffmpeg as RGBA and laid over the camera. No ffmpeg text or subtitle support is needed.
+- **G-forces, gaps and distance** come from the GPS track as on the replay page (a gap is more than 5 s without a point).
+- **Re-encoded:** H.264 High, CRF 22 capped at 8 Mb/s, `+faststart`, no metadata. No sound unless `--music`.
+- **Speed:** about 2½ minutes for 45 s from a 10-minute drive of 5 MP footage on a recent Mac.
+
+Options:
+- `--drive N` or `--from TIME`/`--to TIME`: one drive. If more than one matches, it lists them and stops.
+- `--hide-ends MIN`: leave out the first and last MIN minutes of the drive (home).
+- `--length SECONDS`: default 45. At least 5 s is kept for the timelapse after the `--keep` moments.
+- `--keep "TIME[+SECONDS]"`: real time (default 15 s). Repeat for more.
+- `--title TEXT`: default "Drive".
+- `--music FILE`: looped, faded in and out.
+- `--camera`: the main camera (default front). `--no-pip`: leave out the other camera.
+- `--no-map`: no map tiles (no internet needed; the route is drawn on a plain background).
+- `--keep-stops`, `--gap MIN`, `--out DIR`.
+
 ## health PATHS
 
 Reads a card or folder and prints findings marked `[ok]`, `[check]` or `[PROBLEM]`, then a verdict. Exits 0 either way.

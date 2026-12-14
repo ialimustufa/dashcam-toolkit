@@ -226,6 +226,30 @@ One short film: a title card, the drives as a timelapse, chosen moments in real 
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/films`. |
 
+## social
+
+```text
+social PATHS [--drive N] [--from TIME] [--to TIME] [--hide-ends MIN] [--length SECONDS] [--keep TIME[+SECONDS] ...]
+             [--title TEXT] [--music FILE] [--camera CAM] [--no-pip] [--keep-stops] [--no-map] [--gap MIN] [--out DIR]
+```
+
+A vertical video (1080x1920) of one drive for Reels, Shorts or TikTok: the camera with a G-force meter, speedometer and the other camera on it, a speed chart and a map that follows the car. Re-encoded as H.264. [Guide](../guides/social.md)
+
+| Option | |
+|---|---|
+| `--drive N`, `--from`, `--to` | The drive, or part of it. If more than one drive matches, it lists them. |
+| `--hide-ends MIN` | Leave out the first and last MIN minutes of the drive. |
+| `--length SECONDS` | Default 45. |
+| `--keep TIME[+SECONDS]` | Play this moment in real time (default 15 s). Repeat for more. |
+| `--title TEXT` | Default "Drive". |
+| `--music FILE` | Looped under the video and faded out. |
+| `--camera` | The main camera. Default front. |
+| `--no-pip` | Don't show the other camera in the corner. |
+| `--keep-stops` | Don't leave out stops of a minute or more. |
+| `--no-map` | Don't download map tiles; draw the route on its own. |
+| `--gap MIN` | Default 5. |
+| `--out DIR` | Default `dashcam-output/social`. |
+
 ## health
 
 ```text
