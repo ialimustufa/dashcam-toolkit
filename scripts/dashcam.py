@@ -114,8 +114,10 @@ def ensure_output_dir(path: Path) -> Path:
 
 
 def default_out(paths: Sequence[Path], sub: str) -> Path:
-    base = paths[0] if paths[0].is_dir() else paths[0].parent
-    return base / OUTPUT_DIR_NAME / sub
+    base = (paths[0] if paths[0].is_dir() else paths[0].parent).resolve()
+    # Working on our own output (e.g. making a private copy of a moment): stay in that dashcam-output folder.
+    existing = next((p for p in [base, *base.parents] if p.name == OUTPUT_DIR_NAME), None)
+    return (existing or base / OUTPUT_DIR_NAME) / sub
 
 
 # --------------------------------------------------------------------------- ffmpeg helpers
@@ -578,6 +580,11 @@ def gps_for_window(clips: Sequence[Clip], start: dt.datetime, end: dt.datetime) 
             if start <= p.time <= end:
                 pts.setdefault(p.time.replace(microsecond=0), p)
     return [pts[k] for k in sorted(pts)]
+
+
+def speed_range(speeds: Sequence[float], sep: str) -> str:
+    lo, hi = round(min(speeds)), round(max(speeds))
+    return f"{lo} km/h" if lo == hi else f"{lo}{sep}{hi} km/h"
 
 
 def haversine_km(a: GpsPoint, b: GpsPoint) -> float:
@@ -1115,7 +1122,7 @@ def cmd_events(args) -> int:
         if pts:
             speeds = [p.speed_kmh for p in pts]
             near = min(pts, key=lambda p: abs((p.time - g[0].trigger).total_seconds()))
-            line += f"  {min(speeds):.0f}-{max(speeds):.0f} km/h  at {near.lat:.5f},{near.lon:.5f}"
+            line += f"  {speed_range(speeds, '-')}  at {near.lat:.5f},{near.lon:.5f}"
         info(line)
         for c in g:
             info(f"         {c.path}")
@@ -1210,7 +1217,7 @@ def cmd_pack(args) -> int:
         r += [f"| Location | {at.lat:.6f}, {at.lon:.6f} ({dms(at.lat, 'N', 'S')}, {dms(at.lon, 'E', 'W')}) |",
               f"| Map | {maps_link(at.lat, at.lon)} |",
               f"| Speed at that moment | {at.speed_kmh:.0f} km/h, heading {at.heading:.0f}° |",
-              f"| Speed in this footage | {min(p.speed_kmh for p in pts):.0f} to {max(p.speed_kmh for p in pts):.0f} km/h |"]
+              f"| Speed in this footage | {speed_range([p.speed_kmh for p in pts], ' to ')} |"]
     else:
         r += ["| Location / speed | not available (no GPS data in these files) |"]
     r += ["", "## Clips", "", "| File | Camera | Length | Cut from |", "|---|---|---|---|"]
