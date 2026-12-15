@@ -1,4 +1,4 @@
-# dashcam-toolkit
+# ![dashcam-toolkit: your dashcam's SD card, made useful. A night drive over a sea bridge with a speedometer, G-force meter, speed chart and route map on screen.](docs/assets/header.jpg)
 
 **Turn a dashcam's SD card into something useful:** whole drives instead of 3-minute pieces, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of each drive on a map, a two-minute film of a road trip, a vertical video for Reels and Shorts, evidence packs for insurance, a health check for the card, and clips that are safe to share.
 
