@@ -18,7 +18,7 @@ TODO.md                   roadmap
 python3 -m unittest discover -s tests -v
 ```
 
-The tests need ffmpeg, but no real footage. They build small fake SD cards: 70mai-style names, front and rear cameras, an emergency clip, and a fake 70mai GPS track inserted into the files. Then they run every command and check the results, including that joined video is packet-for-packet identical to the source. They run on GitHub Actions on Ubuntu and macOS, with Python 3.9 to 3.13.
+The tests need ffmpeg, but no real footage. They build small fake SD cards: 70mai-style names, front and rear cameras, an emergency clip, and a fake 70mai GPS track inserted into the files. Then they run every command and check the results, including that joined video is packet-for-packet identical to the source. They run on GitHub Actions on Ubuntu, with Python 3.10 and 3.13.
 
 ## Adding a camera
 

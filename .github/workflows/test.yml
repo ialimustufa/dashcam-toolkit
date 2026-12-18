@@ -9,21 +9,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.13"]
-        include:
-          # Python 3.9 is the oldest still on GitHub's runners (macOS only), and what macOS ships.
-          - os: macos-latest
-            python: "3.9"
-    runs-on: ${{ matrix.os }}
+    # No macOS jobs: in Dec 2026 GitHub kept cancelling them before they started.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - name: Install ffmpeg
-        run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; else brew install ffmpeg; fi
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
       - run: python scripts/dashcam.py doctor
       - run: python -m unittest discover -s tests -v
       - name: Installer
