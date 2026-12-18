@@ -35,7 +35,7 @@ Unreadable clips (often the last one before a power cut) are reported and left o
 ## import
 
 ```text
-import SOURCE DEST [--move] [--dry-run]
+import SOURCE DEST [--move] [--dry-run] [--card-size GB]
 ```
 
 Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and parking clips in `parking/`. Every new copy is verified by SHA-256 and listed in the day's `SHA256SUMS`. Repeat imports skip matching names, sizes and modification times. With `--move`, skips require matching SHA-256 checksums. [Guide](../guides/import.md)
@@ -44,6 +44,7 @@ Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and park
 |---|---|
 | `--move` | Delete each source file after its copy is verified. |
 | `--dry-run` | Show what would be copied. |
+| `--card-size GB` | Override the detected card capacity for the [next backup estimate](../guides/import.md#when-to-back-up-again). Use this for a copied folder. |
 
 ## trips
 

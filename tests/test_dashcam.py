@@ -322,6 +322,59 @@ class TestFilmAndHealthHelpers(unittest.TestCase):
         self.assertEqual(dashcam.drawable("Ali's trip \u2014 Goa! \u2600"), "Ali's trip Goa!")
 
 
+class TestBackupSummary(unittest.TestCase):
+    today = dt.date(2026, 12, 29)
+
+    def clip(self, day, hour, minutes, camera="front", kind="normal"):
+        start = dt.datetime(2026, 12, day, hour)
+        return dashcam.Clip(Path("unused"), start, camera, kind, "generic", _start=start,
+                            _probe={"format": {"duration": minutes * 60}})
+
+    def test_multiple_cameras_and_calendar_days(self):
+        front = self.clip(1, 8, 120)
+        rear = self.clip(1, 8, 120, "rear")
+        later = self.clip(3, 11, 60)
+        clips = [front, rear, later, self.clip(4, 8, 120, kind="parking"),
+                 self.clip(6, 10, 1, kind="event")]
+        rates = dashcam.recording_rates([(front, 24e9), (rear, 8e9), (later, 12e9)])
+        self.assertEqual(rates, {"front": 12e9, "rear": 4e9})
+        summary = dashcam.backup_summary(clips, 256e9, sum(rates.values()), self.today)
+        self.assertIn("256 GB at 16.0 GB/h", summary)
+        self.assertIn("15.5 hours", summary)
+        self.assertIn("1 h 00 min over 3 calendar days", summary)
+        self.assertIn("every 7 days or after 7 h 45 min", summary)
+        self.assertIn("Next backup: 2027-01-05", summary)
+
+    def test_busy_days_and_weekly_limit(self):
+        for minutes, interval, date in [(5, "every 7 days", "2027-01-05"),
+                                        (120, "every 3 days", "2027-01-01"),
+                                        (240, "every day", "2026-12-30"),
+                                        (540, "every 7 h 45 min", "2026-12-29")]:
+            with self.subTest(minutes=minutes):
+                summary = dashcam.backup_summary([self.clip(3, 8, minutes)], 256e9, 16e9, self.today)
+                self.assertIn(interval, summary)
+                self.assertIn("Next backup: " + date, summary)
+
+    def test_clock_and_missing_inputs(self):
+        unknown = dashcam.backup_summary([self.clip(1, 9, 30)], None, 16e9, self.today)
+        self.assertIn("--card-size", unknown)
+        self.assertIn("normal recordings", dashcam.backup_summary([], 256e9, 0, self.today))
+        future = dashcam.backup_summary([self.clip(31, 8, 30)], 256e9, 16e9, self.today)
+        self.assertIn("clock", future)
+        self.assertNotIn("2027-", future)
+
+    def test_only_detect_card_at_volume_root(self):
+        root = Path.cwd().resolve()
+        with patch.object(dashcam, "card_volume", return_value=root), \
+                patch.object(shutil, "disk_usage") as usage:
+            usage.return_value.total = 128e9
+            self.assertEqual(dashcam.card_space(root, None, root_only=True)[1], 128e9)
+            self.assertIsNone(dashcam.card_space(root / "copy", None, root_only=True)[1])
+            self.assertEqual(dashcam.card_space(root, 256, root_only=True)[1], 256e9)
+            usage.side_effect = OSError("card disconnected")
+            self.assertIsNone(dashcam.card_space(root, None, root_only=True)[1])
+
+
 class TestTrailsAndMemoryHelpers(unittest.TestCase):
     def test_trail_candidates(self):
         pts = track([40] * 70 + [0] * 20 + [40] * 70)           # driving, a 20 s stop, driving
@@ -602,22 +655,40 @@ class TestCommands(unittest.TestCase):
 
     def test_import(self):
         lib = self.out("library")
-        run("import", self.card, lib, "--dry-run")
+        preview = run("import", self.card, lib, "--dry-run", "--card-size", "256")
+        self.assertNotIn("Next backup", preview.stdout)
         self.assertFalse(lib.exists())                              # a dry run doesn't even make the folder
         r = run("import", self.card, lib)
         self.assertIn("10 copied", r.stdout)
+        self.assertIn("--card-size", r.stdout)
         self.assertTrue((lib / "2026-11-10" / "events" / "EV20261110-101349-000278F.MP4").exists())
         self.assertTrue((lib / "2026-11-19" / "NO20261119-165401-000825F.MP4").exists())
         for day in ("2026-11-10", "2026-11-19"):
             self.assert_checksums(lib / day)
-        r = run("import", self.card, lib)
+        r = run("import", self.card, lib, "--card-size", "256")
         self.assertIn("0 copied, 10 already there", r.stdout)
+        self.assertIn("Card capacity: 256 GB", r.stdout)
+        self.assertIn("Next backup:", r.stdout)
         # --move from a throwaway card
         card2 = self.tmp / "card2"
         shutil.rmtree(card2, ignore_errors=True)
         shutil.copytree(self.card / "Events", card2 / "Events")
-        run("import", card2, self.out("library2"), "--move")
+        events = run("import", card2, self.out("library2"), "--move")
+        self.assertIn("need readable normal recordings", events.stdout)
         self.assertEqual(list(card2.rglob("*.MP4")), [])
+
+    def test_import_summary_after_move(self):
+        src = self.out("move-summary") / "NO20240101-120000-000001F.MP4"
+        make_clip(src)
+        lib = self.out("move-summary-library")
+        for size in ("0", "-1", "nan", "inf"):
+            self.assertEqual(run("import", src.parent, lib, "--card-size", size, check=False).returncode, 2)
+        self.assertFalse(lib.exists())
+        result = run("import", src.parent, lib, "--move", "--card-size", "128")
+        self.assertFalse(src.exists())
+        self.assertIn("Card capacity: 128 GB", result.stdout)
+        self.assertIn("Average daily driving: 4 s over 1 calendar day", result.stdout)
+        self.assertIn("Next backup:", result.stdout)
 
     @unittest.skipIf(os.name == "nt", "Windows terminate does not deliver a catchable SIGTERM")
     def test_import_sigterm_cleans_up_immediately(self):
@@ -687,8 +758,9 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
             return result
 
         with patch.object(dashcam, "verified_copy", side_effect=copy_then_grow), \
-                patch.object(dashcam, "warn") as warning, patch.object(dashcam, "info"):
+                patch.object(dashcam, "warn") as warning, patch.object(dashcam, "info") as log:
             self.assertEqual(dashcam.main(["import", str(src.parent), str(lib), "--move"]), 1)
+        self.assertNotIn("Next backup", str(log.call_args_list))
         self.assertIn("changed while it was being copied", warning.call_args.args[0])
         self.assertTrue(src.read_bytes().endswith(b"more footage"))
         self.assertEqual(list(lib.rglob("*.MP4")), [])

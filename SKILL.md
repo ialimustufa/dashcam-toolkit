@@ -52,6 +52,8 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 
    For drives and moments, include the speed and place the tool printed. People usually want to know "how fast was I going".
 
+   After an import, include the suggested next backup date and driving-time limit when available. For a copied folder or an undetected card, pass `--card-size GB` if you know the original capacity. The estimate doesn't schedule a reminder.
+
 ## Which command
 
 | The user wants to... | Command |

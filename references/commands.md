@@ -31,6 +31,8 @@ A clip that ffprobe can't read is reported as a warning and left out. A half-wri
 
 ## import SOURCE DEST
 
+After a successful import, report the next backup date and driving-time limit. The estimate uses the card capacity and all normal recordings in the source, including skipped matches. It budgets half the estimated recording time and recommends at most seven days between backups. It doesn't create a reminder.
+
 Copies every clip from an SD card or folder into a library: `DEST/YYYY-MM-DD/<file>`.
 - Emergency clips go into `events/` and parking clips into `parking/` inside each day.
 - Each copy is written to a temporary file, flushed to disk, read back and compared by SHA-256, and only then renamed into place.
@@ -47,6 +49,7 @@ Behaviour on re-runs and clashes:
 Options:
 - `--move`: delete each source file only after its copy is verified. Use it only when the user wants the card emptied.
 - `--dry-run`: list what would be copied, and copy nothing.
+- `--card-size GB`: original card capacity for the backup estimate, e.g. `--card-size 256`. Auto-detection runs at the root of a mounted card.
 
 ## trips PATHS
 

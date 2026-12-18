@@ -19,6 +19,30 @@ Done: 128 copied, 0 already there, 0 failed.
 Each day's folder has a SHA256SUMS file. Check it any time with:  cd <day folder> && shasum -a 256 -c SHA256SUMS
 ```
 
+## When to back up again
+
+After a successful import, including one where every clip was already in the library, you get an estimate like this for a backup on 19 December 2026.
+
+```text
+Card capacity: 256 GB at 16.0 GB/h
+Estimated recording capacity: 15.5 hours (less if space is reserved for events or parking)
+Average daily driving: 26 min over 26 calendar days
+Recommended interval: every 7 days or after 7 h 45 min of driving, whichever comes first.
+Next backup: 2026-12-26
+```
+
+The toolkit adds the recording rates of all cameras and counts simultaneous views as one drive. It averages drive time over the calendar days from the first drive through the last, including days off. Only footage in this import contributes to the estimate.
+
+The suggested date is counted from the day you import. It allows for half the estimated recording capacity, rounded down to whole days, with a seven-day maximum. If that's less than a day, follow the driving-time limit. Back up sooner on long trips and save important footage immediately. The estimate can't tell how much space the camera reserves or how much you'll drive next. It doesn't schedule a reminder.
+
+Import from the root of a mounted card to detect its capacity. For a copied folder or an undetected card, supply the original capacity in GB.
+
+```bash
+python3 scripts/dashcam.py import ~/CardCopy ~/Dashcam --card-size 256
+```
+
+Dry runs and failed copies skip the recommendation. Without readable normal recordings, the toolkit can't estimate a recording rate.
+
 ## The library
 
 ```text
@@ -80,3 +104,4 @@ python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --move
 |---|---|
 | `--move` | Delete each file from the card after its copy is verified. |
 | `--dry-run` | Show what would be copied, and copy nothing. |
+| `--card-size GB` | Set the original card capacity for the backup estimate. |

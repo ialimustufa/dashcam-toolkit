@@ -45,7 +45,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 __version__ = "1.3.2"
 
@@ -2530,6 +2530,38 @@ def card_volume(path: Path) -> Optional[Path]:
     return None
 
 
+def card_space(path: Path, size_gb: Optional[float], *, root_only: bool = False
+               ) -> Tuple[Optional[Path], Optional[float], Optional[int]]:
+    """Return the card's mount point, capacity and free bytes when known."""
+    if size_gb:
+        return None, size_gb * 1e9, None
+    try:
+        vol = card_volume(path)
+        if vol and (not root_only or path.resolve() == vol):
+            usage = shutil.disk_usage(vol)
+            if 0 < usage.total <= 1.1e12:  # Larger volumes are likely to be backup drives.
+                return vol, usage.total, usage.free
+    except OSError:
+        pass  # A capacity estimate is optional, even if the card has been ejected.
+    return None, None, None
+
+
+def recording_rates(files: Iterable[Tuple[Clip, int]]) -> Dict[str, int]:
+    """Bytes per hour for each camera, weighted by normal recording duration."""
+    seconds: Dict[str, float] = {}
+    sizes: Dict[str, int] = {}
+    for clip, size in files:
+        cam = clip.camera
+        seconds[cam] = seconds.get(cam, 0) + clip.duration
+        sizes[cam] = sizes.get(cam, 0) + size
+    return {cam: round(sizes[cam] * 3600 / seconds[cam])
+            for cam in sorted(seconds, key=lambda k: CAMERA_ORDER.get(k, 9)) if seconds[cam] > 0}
+
+
+def recording_hours(total: Optional[float], per_hour: int) -> Optional[float]:
+    return total * 0.97 / per_hour if total and per_hour else None
+
+
 def deep_check(clip: Clip) -> str:
     """Decode every keyframe; returns ffmpeg's first error, or "" if the clip decodes cleanly."""
     r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error"] + hwaccel_args() +
@@ -2716,19 +2748,14 @@ def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float,
             findings.append(Finding("ok", f"{len(groups)} emergency clip(s)", detail))
 
     # Space: how fast footage is written and how long the card lasts.
-    rates = {}
-    for cam in sorted({c.camera for c in normal}, key=lambda k: CAMERA_ORDER.get(k, 9)):
-        mine = [c for c in normal if c.camera == cam]
-        secs = sum(c.duration for c in mine)
-        if secs > 0:
-            rates[cam] = sum(c.size for c in mine) / secs * 3600
+    rates = recording_rates((c, c.size) for c in normal)
     dated = [c for c in clips if c not in odd]
     stats = {
         "clips": len(clips), "unreadable": len(broken), "size_bytes": sum(c.size for c in clips),
         "oldest": min((c.start for c in dated), default=None), "newest": max((c.end for c in dated), default=None),
         "oldest_normal": min((c.start for c in normal if c not in odd), default=None),
         "wrong_dates": len(odd),
-        "bytes_per_hour": {k: round(v) for k, v in rates.items()},
+        "bytes_per_hour": rates,
         "normal_hours": round(max([sum(c.duration for c in normal if c.camera == cam) for cam in rates] or [0]) / 3600, 2),
     }
     return findings, stats
@@ -2838,6 +2865,41 @@ class ImportMatch:
             return False
 
 
+def backup_summary(clips: Sequence[Clip], total: Optional[float], per_hour: int, today: dt.date) -> str:
+    """Estimate the next backup from this import, including clips already in the library."""
+    if not per_hour:
+        return "Next backup: need readable normal recordings to estimate an interval."
+    hours = recording_hours(total, per_hour)
+    if not hours:
+        return ("Next backup: card capacity unknown. Use --card-size GB with the original card's "
+                "capacity (e.g. --card-size 256) for an estimate.")
+
+    target = hours / 2
+    lines = [f"Card capacity: {total / 1e9:.0f} GB at {per_hour / 1e9:.1f} GB/h",
+             f"Estimated recording capacity: {hours:.1f} hours (less if space is reserved for events or parking)"]
+    # Group cameras once and include emergency footage that fills gaps in normal recording.
+    drives = group_trips([c for c in clips if c.kind in ("normal", "event")], 5)
+    first, last = drives[0].start.date(), drives[-1].end.date()
+    limit = human_dur(target * 3600) if target * 3600 >= 1 else "less than a second"
+    if first.year < 2016 or last > today + dt.timedelta(days=1):
+        lines.append(f"Next backup: after {limit} of driving. Check the camera clock before using a date.")
+        return "\n".join(lines)
+
+    span = (last - first).days + 1
+    daily = sum(t.duration for t in drives) / span
+    lines.append(f"Average daily driving: {human_dur(daily)} over {span} calendar day{'s' if span != 1 else ''}")
+    # Leave half the estimated capacity for busy days and space reserved by the camera.
+    days = min(7, int(target * 3600 / daily))
+    if days < 1:
+        lines.append(f"Recommended interval: every {limit} of driving.")
+        lines.append(f"Next backup: {today} (today if driving).")
+    else:
+        interval = "every day" if days == 1 else f"every {days} days"
+        lines.append(f"Recommended interval: {interval} or after {limit} of driving, whichever comes first.")
+        lines.append(f"Next backup: {today + dt.timedelta(days=days)}")
+    return "\n".join(lines)
+
+
 def cmd_import(args) -> int:
     require_ffmpeg()
     src = Path(args.source).expanduser()
@@ -2859,10 +2921,13 @@ def cmd_import(args) -> int:
         return dest / day / sub / c.path.name if sub else dest / day / c.path.name
 
     plan: List[Tuple[Clip, Path, Optional[ImportMatch]]] = []
+    normal_files = []  # Save sizes now so --move never needs to reopen a deleted source.
     used = set()
     for index, c in enumerate(files, 1):
         t = base = target(c)
         source = c.path.stat()
+        if c.kind == "normal" and c.ok:
+            normal_files.append((c, source.st_size))
         source_hash = matched = None
         n = 1
         while t in used or t.exists() or t.is_symlink():
@@ -2966,7 +3031,12 @@ def cmd_import(args) -> int:
     if broken:
         info(f"Note: {len(broken)} unreadable file(s) were copied as-is; they may be damaged.")
     info("Each day's folder has a SHA256SUMS file. Check it any time with:  cd <day folder> && shasum -a 256 -c SHA256SUMS")
-    return 1 if failed else 0
+    if failed:
+        return 1
+    _, total, _ = card_space(src, args.card_size, root_only=True)
+    per_hour = sum(recording_rates(normal_files).values())
+    info("\n" + backup_summary(clips, total, per_hour, dt.date.today()))
+    return 0
 
 
 def cmd_trips(args) -> int:
@@ -3709,20 +3779,9 @@ def cmd_health(args) -> int:
     if not args.json:
         info(f"Checking {len(clips) + len(broken)} clip(s) in {', '.join(str(p) for p in paths)} ...")
     findings, stats = health_report(clips, broken, args.gap, args.deep, now)
-    total = free = None
-    vol = None
-    if args.card_size:
-        total = args.card_size * 1e9
-    else:
-        vol = card_volume(paths[0])
-        if vol:
-            usage = shutil.disk_usage(vol)
-            if usage.total <= 1.1e12:              # SD cards go up to 1 TB; bigger is a disk, not the card
-                total, free = usage.total, usage.free
-            else:
-                vol = None
+    vol, total, free = card_space(paths[0], args.card_size)
     per_hour = sum(stats["bytes_per_hour"].values())
-    hours = total * 0.97 / per_hour if total and per_hour else None
+    hours = recording_hours(total, per_hour)
     problems = [f for f in findings if f.status == "problem"]
     checks = [f for f in findings if f.status == "check"]
     if args.json:
@@ -5494,6 +5553,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("dest", help="library folder; files go into one folder per day")
     sp.add_argument("--move", action="store_true", help="delete each file from the source after it's verified")
     sp.add_argument("--dry-run", action="store_true", help="show what would happen, copy nothing")
+    sp.add_argument("--card-size", type=above_zero, metavar="GB",
+                    help="original card capacity for the next backup estimate (auto-detected at the card root)")
     sp.set_defaults(func=cmd_import)
 
     sp = sub.add_parser("trips", help="join clips into one video per drive (lossless)")

@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 
 | Ask your agent... | What you get |
 |---|---|
-| *"Back up my dashcam SD card to ~/Dashcam"* | Every clip copied into one folder per day, each copy verified by checksum. Emergency clips are kept apart. Re-run it any time; only new clips are copied. |
+| *"Back up my dashcam SD card to ~/Dashcam"* | Copies new clips by day, verifies each copy and keeps emergency clips separate. Estimates when to back up again from your card size and driving history. |
 | *"Join each drive into one video"* | One video per drive per camera, e.g. `2026-11-19_16-54_to_17-03_front.mp4`, with your speed, heading and position as a subtitle track, plus the route as a `.gpx` file. |
 | *"Find when the white bus cut me off"* / *"When did I pass the toll booth?"* | The agent makes contact sheets (grids of frames labelled with time and speed), looks through them, zooms in to the second, and cuts the clip. |
 | *"Did I have any close calls this week?"* | Hard braking, sharp acceleration, sharp turns and swerves found from the GPS track, strongest first, each marked as saved by the camera or not. It can cut each one and join them into a reel. |
