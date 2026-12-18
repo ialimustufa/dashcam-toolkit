@@ -26,6 +26,12 @@ Private copies are in /Users/you/Dashcam/dashcam-output/private
 
 It works on single files or whole folders, keeping the sub-folders.
 
+## Running it again
+
+The hidden `.dashcam-privacy/` folder stores the source and output checksums and the settings used for each copy. If the files and settings still match, the toolkit checks the video and audio tracks and skips the copy. Changing `--keep-audio`, `--blur-stamp` or the blur height rebuilds it from the original.
+
+If you have an export from an older version, a changed file or a missing checksum record, choose a fresh `--out` folder. **Do not share a file marked as failed.** The previous copy may still have sound or a visible stamp.
+
 ## What's removed
 
 | | Default | With `--keep-audio` | With `--blur-stamp` |
@@ -45,6 +51,10 @@ The date, speed and coordinates are drawn into the picture itself, so the only w
 ```bash
 python3 scripts/dashcam.py privacy clip.mp4 --blur-stamp
 ```
+
+The toolkit prints the filename before encoding starts. For longer clips it also shows the percentage encoded as FFmpeg reports progress. `DONE` means the output passed the checks.
+
+After a forced stop (`kill -9`) or power loss, FFmpeg can keep running in the background, and a hidden `.privacy-…` folder stays in the output folder. The next privacy run removes it.
 
 This blurs a strip across the bottom of the picture, 10% of its height by default, which fits 70mai cameras. Check a frame of the result, and adjust for your camera:
 

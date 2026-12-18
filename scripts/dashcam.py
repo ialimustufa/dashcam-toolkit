@@ -37,6 +37,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -154,10 +155,32 @@ def require_ffmpeg() -> None:
             f"Install with:  {install_hint()}\nThen check with:  ffmpeg -version")
 
 
-def run_ffmpeg(args: List[str]) -> Tuple[bool, str]:
+def run_ffmpeg(args: List[str], *, progress_duration: float = 0) -> Tuple[bool, str]:
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"] + args
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    return r.returncode == 0, r.stderr.strip()
+    if not progress_duration:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return r.returncode == 0, r.stderr.strip()
+
+    # Read progress as it arrives. Keep errors separate so a full stderr pipe can't stall encoding.
+    cmd[1:1] = ["-nostats", "-progress", "pipe:1"]
+    with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=errors, text=True) as proc:
+        last = 0
+        try:
+            for line in proc.stdout:
+                key, _, value = line.strip().partition("=")
+                if key != "out_time_us" or not value.isdigit():
+                    continue
+                percent = int(int(value) / (progress_duration * 10_000))
+                if last + 10 <= percent < 100:
+                    info(f"    {percent}% encoded")
+                    last = percent
+            proc.wait()
+        except BaseException:
+            proc.kill()
+            raise
+        errors.seek(0)
+        return proc.returncode == 0, errors.read().decode(errors="replace").strip()
 
 
 def probe(path: Path) -> dict:
@@ -210,14 +233,74 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def verified_copy(src: Path, dst: Path) -> Tuple[bool, str]:
+def publish_new(tmp: Path, dst: Path) -> None:
+    """Claim a new name even on drives without hard links. Never replace an existing file."""
+    dst.touch(exist_ok=False)
+    try:
+        os.replace(tmp, dst)
+    except OSError:
+        dst.unlink(missing_ok=True)
+        raise
+
+
+def lock_copy(f) -> bool:
+    """Hold a copy until publication. Windows already prevents deleting an open file."""
+    if os.name == "nt":
+        return True
+    import fcntl
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def cleanup_copies(folder: Path) -> None:
+    """Remove copies and privacy exports an interrupted run left behind, unless a running one holds them."""
+    for path in folder.glob(".dashcam-copy-*.partial"):
+        if not re.fullmatch(r"\.dashcam-copy-[a-z0-9_]{8}\.partial", path.name):
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            if os.name == "nt":
+                path.unlink()   # fails while another process is copying
+            else:
+                with path.open("rb") as f:
+                    if not lock_copy(f):
+                        continue
+                    path.unlink()
+            info(f"  removed interrupted copy  {path}")
+        except OSError:
+            continue
+    for path in folder.glob(".privacy-*"):
+        if not re.fullmatch(r"\.privacy-[a-z0-9_]{8}", path.name) or path.is_symlink() or not path.is_dir():
+            continue
+        lock = path / ".lock"
+        try:
+            if os.name == "nt":
+                lock.unlink()   # fails while the export that made it is running
+            else:
+                with lock.open("rb") as f:
+                    if not lock_copy(f):
+                        continue
+            shutil.rmtree(path)
+            info(f"  removed interrupted export  {path}")
+        except OSError:
+            continue
+
+
+def verified_copy(src: Path, dst: Path, *, exclusive: bool = False) -> Tuple[bool, str]:
     """Copy src to dst through a temp file, then re-read the copy and compare SHA-256.
     Returns (ok, sha256-of-source)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.copying")
+    tmp = None
     h = hashlib.sha256()
     try:
-        with open(src, "rb") as fin, open(tmp, "wb") as fout:
+        with open(src, "rb") as fin, tempfile.NamedTemporaryFile(
+                dir=dst.parent, prefix=".dashcam-copy-", suffix=".partial", delete=False) as fout:
+            tmp = Path(fout.name)
+            lock_copy(fout)  # on filesystems without locks cleanup also leaves the file alone
             while True:
                 block = fin.read(CHUNK)
                 if not block:
@@ -226,18 +309,23 @@ def verified_copy(src: Path, dst: Path) -> Tuple[bool, str]:
                 fout.write(block)
             fout.flush()
             os.fsync(fout.fileno())
-        src_hash = h.hexdigest()
-        if sha256_file(tmp) != src_hash:
-            tmp.unlink()
-            return False, src_hash
-        shutil.copystat(src, tmp)
-        os.replace(tmp, dst)
-        return True, src_hash
+            src_hash = h.hexdigest()
+            if sha256_file(tmp) != src_hash:
+                return False, src_hash
+            if os.name == "nt":
+                fout.close()  # Windows requires a closed handle for rename
+            shutil.copystat(src, tmp)
+            if exclusive:
+                publish_new(tmp, dst)
+            else:
+                os.replace(tmp, dst)
+            return True, src_hash
     except OSError as e:
         warn(f"copy failed for {src.name}: {e}")
-        if tmp.exists():
-            tmp.unlink()
         return False, ""
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def copy_name(c: Clip, group: Sequence[Clip]) -> str:
@@ -2730,6 +2818,26 @@ def cmd_scan(args) -> int:
     return 0
 
 
+def import_signature(st: os.stat_result) -> Tuple[int, ...]:
+    # Ignore access time, which can change when we hash the file.
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@dataclass
+class ImportMatch:
+    source: os.stat_result
+    target: os.stat_result
+    digest: Optional[str] = None  # None for a quick size and timestamp match
+
+    def unchanged(self, src: Path, dst: Path) -> bool:
+        try:
+            return (not dst.is_symlink()
+                    and import_signature(src.stat()) == import_signature(self.source)
+                    and import_signature(dst.stat()) == import_signature(self.target))
+        except OSError:
+            return False
+
+
 def cmd_import(args) -> int:
     require_ffmpeg()
     src = Path(args.source).expanduser()
@@ -2738,6 +2846,7 @@ def cmd_import(args) -> int:
         die(f"not found: {src}")
     if dest.resolve() == src.resolve() or src.resolve() in dest.resolve().parents:
         die("the destination can't be inside the source")
+    info(f"Scanning {src} ...")
     clips, broken = scan([src])
     files = clips + broken
     if not files:
@@ -2749,18 +2858,38 @@ def cmd_import(args) -> int:
         sub = {"event": "events", "parking": "parking"}.get(c.kind, "")
         return dest / day / sub / c.path.name if sub else dest / day / c.path.name
 
-    plan: List[Tuple[Clip, Path]] = []
-    used: Dict[Path, Path] = {}
-    for c in files:
+    plan: List[Tuple[Clip, Path, Optional[ImportMatch]]] = []
+    used = set()
+    for index, c in enumerate(files, 1):
         t = base = target(c)
+        source = c.path.stat()
+        source_hash = matched = None
         n = 1
-        while t in used and used[t] != c.path:          # the same name from another camera or folder
+        while t in used or t.exists() or t.is_symlink():
+            if t.exists() and t.samefile(c.path):
+                die(f"source and destination are the same file: {t}")
+            if t not in used and not t.is_symlink() and t.is_file():
+                existing = t.stat()
+                if existing.st_size == source.st_size:
+                    # verified_copy preserves the modification time. Never trust it for deletion.
+                    if not args.move and existing.st_mtime_ns == source.st_mtime_ns:
+                        matched = ImportMatch(source, existing)
+                        break
+                    info(f"  checking SHA-256 [{index}/{len(files)}]  {t.relative_to(dest)}")
+                    source_hash = source_hash or sha256_file(c.path)
+                    if sha256_file(t) == source_hash:
+                        matched = ImportMatch(source, existing, source_hash)
+                        break
             n += 1
             t = base.with_name(f"{c.camera}_{base.stem}{'' if n == 2 else f'-{n}'}{base.suffix}")
-        used[t] = c.path
-        plan.append((c, t))
+        used.add(t)
+        plan.append((c, t, matched))
 
-    need = sum(c.size for c, t in plan if not (t.exists() and t.stat().st_size == c.size))
+    need = sum(c.size for c, t, matched in plan if not matched)
+    if not args.dry_run:
+        # Reclaim space before the free-space check, once per destination folder.
+        for folder in {t.parent for _, t, _ in plan}:
+            cleanup_copies(folder)
     root = next((p for p in [dest, *dest.parents] if p.exists()), None)
     if root is None:
         die(f"can't reach the destination: {dest}")
@@ -2769,41 +2898,41 @@ def cmd_import(args) -> int:
     if need > free:
         die("not enough free space at the destination")
     if args.dry_run:
-        for c, t in plan:
-            state = "already there" if t.exists() and t.stat().st_size == c.size else "copy"
+        for c, t, matched in plan:
+            state = "already there" if matched else "copy"
             info(f"  {state:<13} {c.path.relative_to(src) if src.is_dir() else c.path.name} -> {t.relative_to(dest)}")
         info("\nDry run: nothing was copied.")
         return 0
     dest.mkdir(parents=True, exist_ok=True)
 
     copied = skipped = failed = moved = 0
-    for c, t in plan:
+    for c, t, matched in plan:
         rel = t.relative_to(dest)
         day_dir = dest / rel.parts[0]
         sums_file, in_day = day_dir / "SHA256SUMS", str(t.relative_to(day_dir))
-        if t.exists() and t.stat().st_size == c.size:
+        if matched:
+            # A long import can leave time for either file to change after comparison.
+            if not matched.unchanged(c.path, t) or (args.move and not matched.digest):
+                failed += 1
+                warn(f"{rel} changed during import; leaving the source in place")
+                continue
             skipped += 1
             info(f"  skip    {rel}  (already imported)")
-            if args.move:
-                digest = sha256_file(t)
-                if digest == sha256_file(c.path):
-                    append_checksums(sums_file, [(digest, in_day)])     # in case an earlier run stopped before this
-                    c.path.unlink()
-                    moved += 1
-                else:
-                    warn(f"{rel} exists but differs from the card's copy; left both alone")
-            continue
-        ok, digest = verified_copy(c.path, t)
-        if ok:
-            copied += 1
-            append_checksums(sums_file, [(digest, in_day)])     # now, so a stopped --move run loses no checksum
-            info(f"  copied  {rel}  ({human_size(c.size)}, verified)")
-            if args.move:
-                c.path.unlink()
-                moved += 1
+            if matched.digest is None:
+                continue
+            digest = matched.digest
         else:
-            failed += 1
-            info(f"  FAILED  {rel}  (copy didn't match the original; original left on the card)")
+            ok, digest = verified_copy(c.path, t, exclusive=True)
+            if not ok:
+                failed += 1
+                info(f"  FAILED  {rel}  (original left on the card)")
+                continue
+            copied += 1
+            info(f"  copied  {rel}  ({human_size(c.size)}, verified)")
+        append_checksums(sums_file, [(digest, in_day)])     # before deleting, even if an earlier run stopped here
+        if args.move:
+            c.path.unlink()
+            moved += 1
     info(f"\nDone: {copied} copied, {skipped} already there, {failed} failed."
          + (f" {moved} removed from the source after verifying." if args.move else ""))
     if broken:
@@ -3011,6 +3140,7 @@ def cmd_events(args) -> int:
         failed = 0
         for g in groups:
             folder = out_dir / file_stamp(g[0].trigger)
+            cleanup_copies(folder)
             entries = []
             for c in g:
                 dst = folder / copy_name(c, g)
@@ -3040,6 +3170,7 @@ def cmd_pack(args) -> int:
     we = when + dt.timedelta(seconds=args.after)
     base = Path(args.out).expanduser() if args.out else default_out(paths, "incidents")
     folder = ensure_output_dir(base) / f"incident_{file_stamp(when)}"
+    cleanup_copies(folder / "originals")
     if folder.exists() and any(folder.iterdir()):
         die(f"{folder} already exists; remove it or use --out")
     (folder / "originals").mkdir(parents=True, exist_ok=True)
@@ -3183,6 +3314,68 @@ def encoder_args(c: Clip, hardware: bool = True) -> List[str]:
     return ["-c:v", "libx264", "-crf", "18", "-preset", "medium"]
 
 
+def make_private(c: Clip, out: Path, root: Optional[Path], keep_audio: bool, blur: Optional[float]) -> str:
+    """Return 'done' or 'skip'. Only replace a previous export we can identify, or an explicit --replace source."""
+    def valid(path: Path) -> bool:
+        result = parse_clip(path)
+        return (result.ok and abs(result.duration - c.duration) <= 1.0
+                and (result.audio is not None) == (keep_audio and c.audio is not None))
+
+    receipt = None
+    existing = None
+    if root is not None:
+        key = hashlib.sha256(os.fsencode(out.relative_to(root))).hexdigest()
+        receipt = root / ".dashcam-privacy" / (key + ".json")
+        settings = {"keep_audio": keep_audio, "blur": blur}
+        source_hash = sha256_file(c.path)
+        if out.exists() or out.is_symlink():
+            try:
+                previous = json.loads(receipt.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                previous = None
+            if (not isinstance(previous, dict) or out.is_symlink() or not out.is_file() or out.samefile(c.path)
+                    or previous.get("source") != source_hash or previous.get("output") != sha256_file(out)):
+                raise ValueError(f"can't verify the existing copy at {out}. Use a different --out folder")
+            existing = out.stat()
+            if previous.get("settings") == settings and valid(out):
+                return "skip"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+
+    # Keep the old file intact until ffmpeg and the checks have both succeeded.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".privacy-") as td, \
+            open(Path(td) / ".lock", "wb") as held:
+        lock_copy(held)  # a later run removes this folder only if we were killed
+        tmp = Path(td) / out.name
+        if blur:
+            info(f"  blurring {out.relative_to(root) if root is not None else out} ...")
+        ok, err = run_ffmpeg(private_args(c, tmp, keep_audio, blur) + [str(tmp)],
+                             progress_duration=c.duration if blur else 0)
+        if not ok and blur and "videotoolbox" in " ".join(encoder_args(c)):
+            info("    the hardware encoder failed; trying the software encoder (slower) ...")
+            ok, err = run_ffmpeg(private_args(c, tmp, keep_audio, blur, hardware=False) + [str(tmp)],
+                                 progress_duration=c.duration)
+        if not ok:
+            raise ValueError(err)
+        if not valid(tmp):
+            raise ValueError("the new file didn't pass the check (video, length or audio)")
+        if receipt is not None:
+            record = {"source": source_hash, "output": sha256_file(tmp), "settings": settings}
+            pending = Path(td) / "receipt.json"
+            pending.write_text(json.dumps(record), encoding="utf-8")
+        st = c.path.stat()
+        os.utime(tmp, (st.st_atime, st.st_mtime))
+        if root is not None and existing is None:
+            publish_new(tmp, out)
+        else:
+            if existing is not None and (out.is_symlink() or out.stat() != existing):
+                raise ValueError("the existing copy changed during export")
+            os.replace(tmp, out)
+        if receipt is not None:
+            os.replace(pending, receipt)
+    return "done"
+
+
 def cmd_privacy(args) -> int:
     require_ffmpeg()
     paths = [Path(p).expanduser() for p in args.paths]
@@ -3190,58 +3383,54 @@ def cmd_privacy(args) -> int:
     if not clips:
         die("no readable dashcam videos found")
     blur = args.stamp_height if args.blur_stamp else None
-    if blur and not (0.02 <= blur <= 0.5):
+    if blur is not None and not (0.02 <= blur <= 0.5):
         die("--stamp-height must be between 0.02 and 0.5 (a fraction of the picture's height)")
-    out_root = None if args.replace else ensure_output_dir(
-        Path(args.out).expanduser() if args.out else default_out(paths, "private"))
+    out_root = None
+    if not args.replace:
+        out_root = Path(args.out).expanduser() if args.out else default_out(paths, "private")
+        if any(out_root.resolve() == (p if p.is_dir() else p.parent).resolve() for p in paths):
+            die("the privacy output folder must be different from the source folder")
+        ensure_output_dir(out_root)
     what = (["audio removed"] if not args.keep_audio else []) + ["GPS track and location data removed"] + \
            (["stamp blurred (re-encoded)"] if blur else ["picture untouched"])
     info(f"{len(clips)} clip(s): " + ", ".join(what))
     done = skipped = failed = 0
-    made = set()
-    for c in clips:
+    made, cleaned = set(), set()
+    for index, c in enumerate(clips, 1):
         root = next((p for p in paths if p.is_dir() and p in c.path.parents), c.path.parent)
         rel = c.path.relative_to(root)
-        if args.replace:
-            out = c.path.with_name(f".{c.path.stem}.private{c.path.suffix}")
-        else:
+        out = c.path
+        if out_root is not None:
             out, n = out_root / rel, 1
             while out in made:                          # the same path in two of the folders given
                 n += 1
                 out = (out_root / rel).with_name(f"{rel.stem}-{n}{rel.suffix}")
             made.add(out)
-            if out.exists():
-                skipped += 1
-                info(f"  skip  {rel} (already done)")
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-        if blur:
-            info(f"  blurring {rel} ...")
-        ok, err = run_ffmpeg(private_args(c, out, args.keep_audio, blur) + [str(out)])
-        if not ok and blur and "videotoolbox" in " ".join(encoder_args(c)):
-            # The hardware encoder can be unavailable (e.g. in a virtual machine): use the software one.
-            info("    the hardware encoder failed; trying the software encoder (slower) ...")
-            if out.exists():
-                out.unlink()
-            ok, err = run_ffmpeg(private_args(c, out, args.keep_audio, blur, hardware=False) + [str(out)])
-        if ok:
-            got = media_duration(out)
-            if abs(got - c.duration) > 1.0 or (not args.keep_audio and audio_count(out)):
-                ok, err = False, "the new file didn't pass the check (length or audio)"
-        if ok:
-            st = c.path.stat()
-            os.utime(out, (st.st_atime, st.st_mtime))
-            if args.replace:
-                os.replace(out, c.path)
+            rel = out.relative_to(out_root)
+            if blur:
+                info(f"  checking [{index}/{len(clips)}]  {rel}")
+        if out.parent not in cleaned:
+            cleaned.add(out.parent)
+            cleanup_copies(out.parent)
+        try:
+            status = make_private(c, out, out_root, args.keep_audio, blur)
+        except (OSError, ValueError) as e:
+            failed += 1
+            warn(f"FAIL  {rel}: {e}")
+            continue
+        if status == "skip":
+            skipped += 1
+            info(f"  skip  {rel} (verified, same settings)")
+        else:
             done += 1
             info(f"  DONE  {rel}")
-        else:
-            failed += 1
-            info(f"  FAIL  {rel}: {err}" + ("  (original left unchanged)" if args.replace else ""))
-            if out.exists():
-                out.unlink()
     info(f"\nFinished: {done} done, {skipped} skipped, {failed} failed.")
-    info("Originals were overwritten." if args.replace else f"Private copies are in {out_root}")
+    if failed:
+        warn("Do not share failed outputs. An older copy may still contain audio or an unblurred stamp.")
+    elif args.replace:
+        info("Originals were overwritten.")
+    else:
+        info(f"Private copies are in {out_root}")
     return 1 if failed else 0
 
 
@@ -5497,4 +5686,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    def terminate(signum, frame):
+        # A normal kill should unwind the copy and export cleanup blocks, just like Ctrl-C.
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
     sys.exit(main())

@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import struct
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "dashcam.py"
@@ -475,11 +477,106 @@ class TestCommands(unittest.TestCase):
 
     def test_privacy_blur(self):
         out = self.out("blur")
-        run("privacy", self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4", "--blur-stamp",
-            "--keep-audio", "--out", out)
+        args = ("privacy", self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4", "--blur-stamp",
+                "--keep-audio", "--out", out)
+        r = run(*args)
         f = out / "EV20261110-101349-000278F.MP4"
+        self.assertLess(r.stdout.index(f"blurring {f.name}"), r.stdout.index("DONE"))
+        self.assertNotIn("blurring ", run(*args).stdout)
         self.assertEqual(sorted(stream_types(f)), ["audio", "video"])
         self.assertAlmostEqual(duration(f), 6, delta=0.5)
+
+    def test_privacy_announces_each_blur_before_encoding(self):
+        args = ["privacy", str(self.card / "Events"), "--blur-stamp", "--out", str(self.out("blur-progress"))]
+        started = []
+
+        def encode(command, *, progress_duration):
+            self.assertGreater(progress_duration, 0)
+            name = Path(command[-1]).name
+            self.assertIn("blurring ", log.call_args.args[0])
+            self.assertIn(name, log.call_args.args[0])
+            started.append(name)
+            return False, "encoder stopped"
+
+        with patch.object(dashcam, "info") as log, patch.object(dashcam, "warn"), \
+                patch.object(dashcam, "has_encoder", return_value=False), \
+                patch.object(dashcam, "run_ffmpeg", side_effect=encode):
+            self.assertEqual(dashcam.main(args), 1)
+        self.assertCountEqual(started, [p.name for p in (self.card / "Events").rglob("*.MP4")])
+
+    def test_blur_progress_is_reported_during_encoding(self):
+        def progress():
+            yield "out_time_us=N/A\n"
+            yield "out_time_us=1200000\n"
+            log.assert_called_once_with("    12% encoded")
+            yield "out_time_us=1300000\n"
+            yield "out_time_us=6000000\n"
+            yield "out_time_us=10000000\n"
+
+        with patch.object(dashcam, "info") as log, patch.object(subprocess, "Popen") as popen:
+            proc = popen.return_value.__enter__.return_value
+            proc.stdout = progress()
+            proc.returncode = 0
+            self.assertEqual(dashcam.run_ffmpeg([], progress_duration=10), (True, ""))
+            self.assertIn("-progress", popen.call_args.args[0])
+            self.assertEqual([c.args[0].strip() for c in log.call_args_list], ["12% encoded", "60% encoded"])
+
+    def test_privacy_rerun_checks_settings_and_output(self):
+        src = self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4"
+        out = self.out("privacy-rerun")
+        result = out / src.name
+        args = ("privacy", src, "--out", out)
+        run(*args, "--keep-audio")
+        self.assertIn("audio", stream_types(result))
+        run(*args)
+        self.assertEqual(stream_types(result), ["video"])
+        self.assertIn("1 skipped", run(*args).stdout)
+        run(*args, "--blur-stamp")
+        self.assertNotEqual(video_packet_hashes(result), video_packet_hashes(src))
+        self.assertIn("1 done", run(*args, "--blur-stamp", "--stamp-height", "0.2").stdout)
+        self.assertNotEqual(run(*args, "--blur-stamp", "--stamp-height", "0", check=False).returncode, 0)
+        # An externally replaced file must never be reported as safe or overwritten.
+        shutil.copyfile(src, result)
+        self.assertNotEqual(run(*args, check=False).returncode, 0)
+        self.assertEqual(result.read_bytes(), src.read_bytes())
+
+    def test_privacy_removes_abandoned_export(self):
+        src = self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4"
+        out = self.out("privacy-abandoned")
+        abandoned, busy, unrelated = out / ".privacy-abcd1234", out / ".privacy-busy5678", out / ".privacy-notes"
+        for d in (abandoned, busy, unrelated):
+            d.mkdir(parents=True)
+            (d / ".lock").touch()
+        (abandoned / src.name).write_bytes(b"half an export")
+        # A running export holds its lock, so another run must leave its folder alone.
+        with open(busy / ".lock", "rb") as held:
+            dashcam.lock_copy(held)
+            self.assertIn("removed interrupted export", run("privacy", src, "--out", out).stdout)
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(busy.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(stream_types(out / src.name), ["video"])
+
+    def test_privacy_refuses_untracked_output(self):
+        src = self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4"
+        out = self.out("private-existing")
+        out.mkdir(parents=True)
+        existing = out / src.name
+        existing.write_bytes(b"unrelated")
+        r = run("privacy", src, "--out", out, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(existing.read_bytes(), b"unrelated")
+
+    def test_privacy_failed_refresh_keeps_previous_copy(self):
+        src = self.card / "Events" / "Front" / "EV20261110-101349-000278F.MP4"
+        out = self.out("private-failure")
+        run("privacy", src, "--keep-audio", "--out", out)
+        previous = (out / src.name).read_bytes()
+        with patch.object(dashcam, "run_ffmpeg", return_value=(False, "encoder stopped")):
+            with self.assertRaisesRegex(ValueError, "encoder stopped"):
+                dashcam.make_private(dashcam.parse_clip(src), out / src.name, out, False, None)
+        self.assertEqual((out / src.name).read_bytes(), previous)
+        self.assertIn("1 skipped", run("privacy", src, "--keep-audio", "--out", out).stdout)
 
     def test_bad_numbers_are_refused(self):
         for args in (("sheet", "--every", "-1"), ("sheet", "--cols", "0"), ("remember", "--every", "0"),
@@ -521,6 +618,155 @@ class TestCommands(unittest.TestCase):
         shutil.copytree(self.card / "Events", card2 / "Events")
         run("import", card2, self.out("library2"), "--move")
         self.assertEqual(list(card2.rglob("*.MP4")), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows terminate does not deliver a catchable SIGTERM")
+    def test_import_sigterm_cleans_up_immediately(self):
+        lib = self.out("terminated-library")
+        src = self.out("terminated-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        # Deliver SIGTERM during the real CLI's copy, before the rename or --move deletion.
+        worker = """
+import os, runpy, signal, sys
+sys.argv = sys.argv[1:]
+os.fsync = lambda fd: os.kill(os.getpid(), signal.SIGTERM)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run([sys.executable, "-c", worker, SCRIPT, "import", src.parent, lib, "--move"],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertTrue(src.exists())
+        self.assertEqual(list((lib / "2026-11-19").iterdir()), [])
+
+    def test_import_recovers_killed_copy(self):
+        lib = self.out("interrupted-library")
+        src = self.out("interrupted-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        dst = lib / "2026-11-19" / src.name
+        # Pause the child after writing, while it still owns the temporary file.
+        worker = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import dashcam
+def pause(path):
+    print(path, flush=True)
+    sys.stdin.read()
+dashcam.sha256_file = pause
+dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
+"""
+        with subprocess.Popen([sys.executable, "-c", worker, str(SCRIPT.parent), str(src), str(dst)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            try:
+                partial = Path(proc.stdout.readline().strip())
+                self.assertTrue(partial.name.startswith(".dashcam-copy-"))
+                dashcam.cleanup_copies(dst.parent)
+                self.assertTrue(partial.is_file())
+            finally:
+                proc.kill()
+                proc.wait(timeout=10)
+        unrelated = dst.parent / "tmp12345678"
+        unrelated.write_bytes(b"unrelated")
+        run("import", src.parent, lib, "--dry-run")
+        self.assertTrue(partial.exists())
+        run("import", src.parent, lib)
+        self.assertFalse(partial.exists())
+        self.assertEqual(unrelated.read_bytes(), b"unrelated")
+        self.assertEqual(dst.read_bytes(), src.read_bytes())
+        self.assert_checksums(dst.parent)
+
+    def test_import_move_refuses_same_file(self):
+        lib = self.out("import-self")
+        src = lib / "2026-11-19" / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        original = src.read_bytes()
+        r = run("import", src.parent, lib, "--move", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(src.read_bytes(), original)
+        self.assertFalse((src.parent / "SHA256SUMS").exists())
+
+    def test_import_fast_skip_and_move_verification(self):
+        lib = self.out("fast-library")
+        src = self.out("fast-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        run("import", src.parent, lib)
+        dst = lib / "2026-11-19" / src.name
+        args = ["import", str(src.parent), str(lib)]
+        with patch.object(dashcam, "sha256_file", side_effect=AssertionError("unexpected full read")), \
+                patch.object(dashcam, "append_checksums", side_effect=AssertionError("unexpected write")), \
+                patch.object(dashcam, "info") as log:
+            self.assertEqual(dashcam.main(args + ["--dry-run"]), 0)
+            self.assertTrue(log.call_args_list[0].args[0].startswith("Scanning"))
+            self.assertEqual(dashcam.main(args), 0)
+        # A changed timestamp alone should not create a duplicate.
+        st = src.stat()
+        os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        result = run(*args)
+        self.assertIn("checking SHA-256", result.stdout)
+        self.assertIn("0 copied, 1 already there", result.stdout)
+        shutil.copystat(dst, src)
+        with patch.object(dashcam, "sha256_file", wraps=dashcam.sha256_file) as hashed, \
+                patch.object(dashcam, "info"):
+            self.assertEqual(dashcam.main(args + ["--move"]), 0)
+            self.assertCountEqual([call.args[0] for call in hashed.call_args_list], [src, dst])
+        self.assertFalse(src.exists())
+        self.assert_checksums(dst.parent)
+
+    def test_import_move_same_metadata_different_content(self):
+        lib = self.out("move-clashes")
+        src = self.out("move-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        first = src.read_bytes() + struct.pack(">I4s4s", 12, b"free", b"abcd")
+        src.write_bytes(first)
+        run("import", src.parent, lib)
+        dst = lib / "2026-11-19" / src.name
+        second = first[:-4] + b"efgh"
+        src.write_bytes(second)
+        shutil.copystat(dst, src)
+        self.assertEqual(src.stat().st_mtime_ns, dst.stat().st_mtime_ns)
+        run("import", src.parent, lib, "--move")
+        self.assertFalse(src.exists())
+        self.assertEqual(dst.read_bytes(), first)
+        self.assertCountEqual([p.read_bytes() for p in dst.parent.glob("*.MP4")], [first, second])
+        self.assert_checksums(dst.parent)
+
+    def test_import_move_rechecks_files_after_planning(self):
+        lib = self.out("changed-library")
+        src = self.out("changed-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        run("import", src.parent, lib)
+        dst = lib / "2026-11-19" / src.name
+
+        def change_library_after_comparison(message):
+            if message.startswith("Importing "):
+                dst.write_bytes(b"changed after verification")
+
+        with patch.object(dashcam, "info", side_effect=change_library_after_comparison), \
+                patch.object(dashcam, "warn") as warning:
+            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib), "--move"]), 1)
+            self.assertIn("changed during import", warning.call_args.args[0])
+        self.assertTrue(src.exists())
+
+    def test_import_preserves_name_collisions(self):
+        lib = self.out("import-clashes")
+        day = lib / "2026-11-19"
+        src = self.out("another-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        first = src.read_bytes()
+        run("import", src.parent, lib)
+        # The second file is larger. The third changes only the payload of its MP4 free box.
+        second = first + struct.pack(">I4s4s", 12, b"free", b"abcd")
+        third = second[:-4] + b"efgh"
+        for data in (second, third):
+            src.write_bytes(data)
+            preview = run("import", src.parent, lib, "--dry-run")
+            self.assertIn("copy ", preview.stdout)
+            self.assertIn("1 copied", run("import", src.parent, lib).stdout)
+            self.assertIn("0 copied, 1 already there", run("import", src.parent, lib).stdout)
+        run("import", src.parent, lib, "--move")
+        self.assertFalse(src.exists())
+        self.assertEqual((day / src.name).read_bytes(), first)
+        self.assertCountEqual([p.read_bytes() for p in day.glob("*.MP4")], [first, second, third])
+        self.assert_checksums(day)
 
     def test_log(self):
         csv_path = self.out("log") / "log.csv"

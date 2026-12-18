@@ -2,7 +2,7 @@
 
 Run every command as `python3 scripts/dashcam.py <command> ...`. Commands that take `PATHS` accept any mix of files and folders; folders are searched recursively for `.mp4 .mov .m4v .mkv .ts .mts .m2ts .avi`. Hidden files and folders, and any `dashcam-output` folder, are skipped.
 
-Unless `--out` is given, results go into `dashcam-output/<task>/` inside the folder given (or next to the file given). Re-running a command skips outputs that already exist, so it's safe to repeat.
+Unless `--out` is given, results go into `dashcam-output/<task>/` inside the folder given (or next to the file given). See each command for how it handles existing files.
 
 The exit code is 0 on success and 1 if anything failed. Errors go to stderr.
 
@@ -38,10 +38,10 @@ Copies every clip from an SD card or folder into a library: `DEST/YYYY-MM-DD/<fi
 - Every day folder gets a `SHA256SUMS` file. To check it: `cd DAY && shasum -a 256 -c SHA256SUMS`, or `sha256sum -c` on Linux.
 
 Behaviour on re-runs and clashes:
-- Files already in the library with the same name and size are skipped, so re-running after adding new footage only copies the new clips. With `--move`, a skipped file is removed from the source only if its content matches the library copy.
+- Ordinary imports and `--dry-run` skip a matching name, size and exact modification time without hashing. This can miss different content with identical metadata. Equal sizes with different timestamps trigger a full SHA-256 comparison. With `--move` (including `--move --dry-run`), every skipped file requires a full match.
+- A different size or checksum gets a camera prefix and, if needed, a number. Import stops if a source and its destination are the same file.
 - Unreadable clips (often the last clip after a power cut) are still copied as-is, with a note.
-- If two cameras produced the same file name, the copy gets a camera prefix.
-- Free space is checked before anything is copied.
+- Before checking free space, a repeat import cleans up abandoned `.dashcam-copy-*.partial` files in its destination folders. A dry run leaves them alone.
 
 Options:
 - `--move`: delete each source file only after its copy is verified. Use it only when the user wants the card emptied.
@@ -120,6 +120,7 @@ Makes copies that are safe to share. By default it removes:
 
 The picture is copied untouched, so this is lossless and takes seconds.
 - **Output:** copies go into `dashcam-output/private/`, keeping the sub-folders.
+- **Re-running:** the hidden `.dashcam-privacy/` folder stores checksums and settings. Changing audio or blur settings rebuilds a verified copy. If the previous copy can't be verified, use a fresh `--out` folder. Never share an output marked as failed.
 - **Checks:** each output is checked for length and no audio.
 - **File times:** the file's modified time is kept.
 

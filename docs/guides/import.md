@@ -10,6 +10,7 @@ python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam
 ```
 
 ```text
+Scanning /Volumes/SDCARD ...
 Importing 128 files from /Volumes/SDCARD to /Users/you/Dashcam (24.1 GB to copy, 412.7 GB free)
   copied  2026-11-19/NO20261119-165401-000825F.MP4  (581.4 MB, verified)
   copied  2026-11-19/NO20261119-165401-000825B.MP4  (180.6 MB, verified)
@@ -54,7 +55,13 @@ On Linux, use `sha256sum -c SHA256SUMS`.
 
 ## Running it again
 
-Files already in the library (same name and size) are skipped, so you can import the same card every week and only new clips are copied. Before copying, it checks there's enough free space.
+For an ordinary import or `--dry-run`, the toolkit skips an existing clip when its name, size and exact modification time match. This saves reading both files in full. Two different recordings with all three values in common can be mistaken for the same clip. The source stays on the card.
+
+When sizes match but modification times differ, the toolkit compares SHA-256 checksums. A different size or checksum gets a new name with a camera prefix and, if needed, a number. The command prints progress before scanning and during checksum comparisons.
+
+Import stops before copying if a source and its destination are the same file. For example, don't use `--move` to import a library's own day folder back into that library.
+
+Ctrl-C or a normal `kill` on macOS and Linux lets the toolkit remove the partial copy as it exits. After a forced stop (`kill -9`) or power loss, run the import again. Before checking free space, the toolkit looks in the destination folders for abandoned `.dashcam-copy-*.partial` files and removes them. A dry run leaves them alone.
 
 ## Emptying the card
 
@@ -62,7 +69,7 @@ Files already in the library (same name and size) are skipped, so you can import
 python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --move
 ```
 
-`--move` deletes each file from the card **only after** its copy has been verified. Files that were already in the library are deleted from the card only if their content matches. If anything fails, the card's file stays.
+`--move` deletes each file from the card **only after** its copy has been verified. It compares SHA-256 checksums even when size and modification time match, and checks that neither file changed after comparison. The same full comparison runs with `--move --dry-run` so the preview reflects what would be copied.
 
 !!! warning
     Many cameras want to format the card themselves. After `--move`, use the camera's own "format card" option rather than formatting it on your computer.

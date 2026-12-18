@@ -8,7 +8,7 @@ On Windows, use `py` instead of `python3`. Every command has `--help`, and `--ve
 
 **Paths.** Commands that take `PATHS` accept any mix of files and folders. Folders are searched recursively for `.mp4 .mov .m4v .mkv .ts .mts .m2ts .avi` files. Hidden files and folders, and `dashcam-output` folders, are skipped.
 
-**Output.** Results go into `dashcam-output/<task>/` next to the footage, unless you give `--out`. Running a command again skips results that already exist.
+**Output.** Results go into `dashcam-output/<task>/` next to the footage, unless you give `--out`. How existing files are handled depends on the command.
 
 **Exit code.** 0 means success; 1 means something failed (the reason is printed).
 
@@ -38,7 +38,7 @@ Unreadable clips (often the last one before a power cut) are reported and left o
 import SOURCE DEST [--move] [--dry-run]
 ```
 
-Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and parking clips in `parking/`. Every copy is verified by SHA-256 and listed in the day's `SHA256SUMS`. Files already there (same name and size) are skipped. [Guide](../guides/import.md)
+Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and parking clips in `parking/`. Every new copy is verified by SHA-256 and listed in the day's `SHA256SUMS`. Repeat imports skip matching names, sizes and modification times. With `--move`, skips require matching SHA-256 checksums. [Guide](../guides/import.md)
 
 | Option | |
 |---|---|
@@ -117,7 +117,7 @@ Evidence pack: lossless clips, a snapshot, verified original files, `route.gpx`,
 privacy PATHS [--keep-audio] [--blur-stamp] [--stamp-height F] [--replace] [--out DIR]
 ```
 
-Shareable copies without audio, the hidden GPS track or metadata (the recording date is kept). Lossless unless `--blur-stamp`. [Guide](../guides/privacy.md)
+Shareable copies without audio, the hidden GPS track or metadata (the recording date is kept). Lossless unless `--blur-stamp`. Changing settings refreshes a verified copy. Use a fresh `--out` folder if an existing file can't be verified. [Guide](../guides/privacy.md)
 
 | Option | |
 |---|---|
