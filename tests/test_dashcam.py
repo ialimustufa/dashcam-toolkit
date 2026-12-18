@@ -155,7 +155,14 @@ def make_card(root, with_gps=True):
 class TestParsing(unittest.TestCase):
     def parse(self, rel):
         p = Path("/card") / rel
-        return dashcam.parse_clip(p, Path("/card"))
+        return dashcam.parse_clip(p)
+
+    def test_cut_short_mp4_has_no_gps(self):
+        tmp = Path(tempfile.mkdtemp(prefix="dashcam-damaged-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        f = tmp / "NO20261119-165401-000825F.MP4"
+        f.write_bytes(b"\0\0\0\x01moov\0\0\0")       # size 1 = a 64-bit size follows, but only 3 bytes do
+        self.assertIsNone(dashcam.read_gps(dashcam.parse_clip(f)))
 
     def test_same_names_are_kept_apart(self):
         from types import SimpleNamespace
@@ -333,7 +340,8 @@ class TestTrailsAndMemoryHelpers(unittest.TestCase):
                      "2026-11-23_00-00-00_to_00-09-50_front_every10s.jpg"):
             (drive / "sheets" / name).write_bytes(b"")
         (drive / "notes.md").write_text(dashcam.NOTES_HEAD.format(label="2026-11-22 23:50-00:10", example="23:50:00")
-                                         + "- 23:55:10 red double-decker bus\n* 00:05 cow on the road\nnot a note\n")
+                                         + "- 23:55:10 red double-decker bus <!-- check the rear -->\n"
+                                         "* 00:05 cow on the road\nnot a note\n")
         (drive / "track.csv").write_text("time,lat,lon,speed_kmh\n2026-11-23 00:05:00,19.1,72.8,12\n")
         notes = dashcam.read_memory(mem)
         self.assertEqual([(n["time"], n["note"]) for n in notes],           # the example in the header isn't a note
@@ -455,7 +463,7 @@ class TestCommands(unittest.TestCase):
         src = self.card / "Events" / "Front" / f.name
         self.assertEqual(stream_types(f), ["video"])
         self.assertEqual(video_packet_hashes(f), video_packet_hashes(src))
-        clip = dashcam.parse_clip(f, out)
+        clip = dashcam.parse_clip(f)
         self.assertIsNone(dashcam.read_gps(clip))
         # --replace on a throwaway copy
         work = self.tmp / "replace"
@@ -479,6 +487,21 @@ class TestCommands(unittest.TestCase):
             r = run(args[0], self.card, *args[1:], check=False)
             self.assertEqual(r.returncode, 2, args)
             self.assertIn("above 0", r.stderr)
+
+    def test_no_matching_drive(self):
+        for cmd in ("film", "trails"):
+            r = run(cmd, self.card, "--drive", "99", "--from", "16:54", check=False)
+            self.assertIn("no drives match", r.stderr)
+
+    def test_privacy_on_two_folders_with_the_same_files(self):
+        a, b = self.tmp / "copy-a", self.tmp / "copy-b"
+        for d in (a, b):
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.copytree(self.card / "Events", d / "Events")
+        out = self.out("private-two")
+        run("privacy", a, b, "--out", out)
+        self.assertEqual(sorted(p.name for p in (out / "Events" / "Front").iterdir()),
+                         ["EV20261110-101349-000278F-2.MP4", "EV20261110-101349-000278F.MP4"])
 
     def test_import(self):
         lib = self.out("library")
@@ -701,6 +724,17 @@ class TestCommands(unittest.TestCase):
         ok = json.loads(run("health", card, "--json").stdout)
         self.assertEqual(ok["verdict"], "ok", ok)
         self.assertEqual(ok["stats"]["clips"], 10)
+
+        def clock_details():
+            found = json.loads(run("health", card, "--json").stdout)["findings"]
+            return " ".join(d for f in found if "clock" in f["title"] for d in f["details"])
+
+        later = card / "Normal" / "Front" / "NO20261125-080000-000826F.MP4"    # numbering started over after a format
+        shutil.copy(card / "Normal" / "Front" / "NO20261119-165409-000827F.MP4", later)
+        self.assertNotIn("went back", clock_details())
+        later.rename(card / "Normal" / "Front" / "NO20261118-080000-000829F.MP4")  # next number, a day earlier
+        self.assertIn("went back", clock_details())
+        (card / "Normal" / "Front" / "NO20261118-080000-000829F.MP4").unlink()
 
         front, rear = card / "Normal" / "Front", card / "Normal" / "Back"
         (front / "NO20261119-165405-000826F.MP4").unlink()                    # a gap while driving

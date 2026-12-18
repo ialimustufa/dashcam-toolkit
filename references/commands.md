@@ -197,6 +197,7 @@ Options:
 - `--title TEXT`: the page's title, e.g. "Mumbai Coastal Road Drive". Default "Drive" and the date and time; the date and time are shown under any title.
 - `--share`: for putting the page online. Each piece is re-encoded frame-accurately as H.264 (at most 720p, light denoise, CRF 30, fast start; about 0.75 Mb/s for 5 MP night footage) with no audio, subtitle/GPS track or metadata, as `..._<camera>_share.mp4`; the page is `..._replay_share.html`. Remind the user the page still shows the route, times and speeds, and the camera's stamp shows the position.
 - `--no-map`: don't load the online map (private and offline).
+- `--camera CAM`: only this camera (`front`, `rear`, `interior` or `unknown`; default all).
 - `--gap MIN`, `--out DIR` (use the same `--out` as `trips` if you gave one there).
 
 ## film PATHS

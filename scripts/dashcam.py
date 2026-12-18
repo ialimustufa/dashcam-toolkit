@@ -15,6 +15,10 @@ dashcam: a toolkit for dashcam footage.
     dashcam.py sheet   PATH...             contact sheets of frames, for finding moments by eye
     dashcam.py replay  PATH...             a page per drive: video, map and speed chart in sync
     dashcam.py film    PATH...             a short road-trip film: timelapse, real-time moments, route
+    dashcam.py social  PATH...             a vertical video for Reels, Shorts and TikTok, with gauges and a map
+    dashcam.py trails  PATH...             night traffic as light trails: a long-exposure photo and videos
+    dashcam.py remember PATH...            road memory: each drive's contact sheets, GPS track and notes
+    dashcam.py recall  WORDS...            search road memory for what was seen
     dashcam.py health  PATH...             check the card: gaps, damaged clips, clock, hours it holds
 
 Run `dashcam.py <command> --help` for the options of each command.
@@ -413,7 +417,7 @@ class Clip:
         return (mtime - dt.timedelta(seconds=self.duration)).replace(microsecond=0), "file modified time"
 
 
-def parse_clip(path: Path, root: Path) -> Clip:
+def parse_clip(path: Path) -> Clip:
     stem = path.stem
     name_time = None
     camera = "unknown"
@@ -482,8 +486,7 @@ def scan(paths: Sequence[Path], quiet: bool = False) -> Tuple[List[Clip], List[C
     for p in paths:
         if not p.exists():
             die(f"not found: {p}")
-        root = p if p.is_dir() else p.parent
-        clips += [parse_clip(f, root) for f in iter_videos(p)]
+        clips += [parse_clip(f) for f in iter_videos(p)]
     # ffprobe every clip in parallel; dashcam folders can hold hundreds of files.
     with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 4))) as pool:
         list(pool.map(lambda c: c.meta, clips))
@@ -583,7 +586,7 @@ def read_gps(clip: Clip) -> Optional[List[GpsPoint]]:
                             break
                         points.append(GpsPoint(clip.start + dt.timedelta(seconds=i / clip.fps),
                                                lat, lon, float(speed), float(heading % 360), float(alt)))
-    except OSError:
+    except (OSError, struct.error):
         points = None
     _GPS_CACHE[clip.path] = points
     return points
@@ -820,14 +823,6 @@ def hevc_tag(clip: Clip, out: Path) -> List[str]:
         return ["-tag:v", "hvc1"]      # needed for QuickTime / Photos / iOS playback
     return []
 
-
-def run_timeline(run: Sequence[Clip]) -> Timeline:
-    """Timeline of clips joined back to back."""
-    timeline, offset = [], 0.0
-    for c in run:
-        timeline.append((offset, c.start, c.duration))
-        offset += c.duration
-    return timeline
 
 
 def compatible_runs(clips: Sequence[Clip], with_audio: bool) -> List[List[Clip]]:
@@ -1630,6 +1625,8 @@ kbd { font:11px ui-monospace, Menlo, monospace; border:1px solid var(--line); bo
     }
     return 0;
   }
+  function minOf(a) { return a.reduce(function (x, y) { return y < x ? y : x; }, Infinity); }
+  function maxOf(a) { return a.reduce(function (x, y) { return y > x ? y : x; }, -Infinity); }
   function toOffset(v, s) {
     for (var i = 0; i < v.timeline.length; i++) {
       var seg = v.timeline[i];
@@ -1645,17 +1642,27 @@ kbd { font:11px ui-monospace, Menlo, monospace; border:1px solid var(--line); bo
   function otherCam() { for (var i = 0; i < camNames.length; i++) if (camNames[i] !== cam) return camNames[i]; return null; }
   function now() { return current ? toAbs(current, video.currentTime) : (P.length ? P[0][0] : 0); }
   function showMsg(text) { var m = $("msg"); m.textContent = text; m.style.display = text ? "block" : "none"; }
+  var pending = null;            // where to go: the latest place asked for, kept until the video can seek there
+  function go() {
+    if (!pending || video.readyState < 1) return;
+    var t = pending;
+    pending = null;
+    video.currentTime = t.offset;
+    if (t.play) video.play().catch(function () {});
+    update(); syncPip(true);
+  }
+  video.addEventListener("loadedmetadata", go);
   function load(v, offset, play) {
     showMsg("");
-    function go() { video.currentTime = offset; if (play) video.play().catch(function () {}); update(); syncPip(true); }
+    pending = { offset: offset, play: play };
     if (current !== v) {
       current = v;
-      video.src = v.src;
-      video.addEventListener("loadedmetadata", go, { once: true });
+      video.src = v.src;       // go() runs when its metadata is in
     } else go();
     markButtons();
   }
   function seek(s, play) {
+    s = Math.min(tMax, Math.max(tMin, s));     // a moment in the first 5 s asks for a time before the start
     var v = videoFor(cam, s);
     if (!v) { update(s); showMsg("No " + cam + " video at " + clock(s) + "."); return; }
     load(v, toOffset(v, s), play);
@@ -1805,8 +1812,8 @@ kbd { font:11px ui-monospace, Menlo, monospace; border:1px solid var(--line); bo
     // No internet (or tiles turned off): draw the route on its own.
     var box = $("map"), W = 1000, H = 700;
     var lats = P.map(function (p) { return p[1]; }), lons = P.map(function (p) { return p[2]; });
-    var la0 = Math.min.apply(null, lats), la1 = Math.max.apply(null, lats);
-    var lo0 = Math.min.apply(null, lons), lo1 = Math.max.apply(null, lons);
+    var la0 = minOf(lats), la1 = maxOf(lats);
+    var lo0 = minOf(lons), lo1 = maxOf(lons);
     var k = Math.cos((la0 + la1) / 2 * Math.PI / 180);
     var sc = Math.min((W - 80) / Math.max((lo1 - lo0) * k, 1e-6), (H - 80) / Math.max(la1 - la0, 1e-6));
     var ox = (W - (lo1 - lo0) * k * sc) / 2, oy = (H - (la1 - la0) * sc) / 2;
@@ -1965,7 +1972,7 @@ kbd { font:11px ui-monospace, Menlo, monospace; border:1px solid var(--line); bo
 
   // ---------------------------------------------------------------- chart: speed or G-force over time
   var chart = $("chart"), CH = 180, padL = 44, padR = 12, padT = 10, padB = 24, cw = 800, mode = "speed";
-  var vMax = Math.max(20, Math.ceil(Math.max.apply(null, P.map(function (p) { return p[3]; }).concat([0])) / 20) * 20);
+  var vMax = Math.max(20, Math.ceil(maxOf(P.map(function (p) { return p[3]; }).concat([0])) / 20) * 20);
   var gRange = Math.max(0.25, Math.ceil(peakG * 4) / 4);
   function yLo() { return mode === "speed" ? 0 : -gRange; }
   function yHi() { return mode === "speed" ? vMax : gRange; }
@@ -2340,11 +2347,12 @@ def render_route(points: Sequence[GpsPoint], w: int, h: int, header: str, out: P
     fit_text(cv, header, h // 14, WHITE, scale)
     lw = max(3, h // 220)
     frames = FILM_FPS * 3                       # the line takes 3 s to draw, however many points there are
+    log = tempfile.TemporaryFile()      # not a pipe: one nobody reads until the end fills up and stalls ffmpeg
     proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo",
                              "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-framerate", str(FILM_FPS), "-i", "-",
                              "-vf", f"tpad=stop_mode=clone:stop_duration=2,fade=t=out:st={frames / FILM_FPS + 1.5:.2f}:d=0.5,"
                              "format=yuv420p"] + film_encoder(False) + [str(out)],
-                            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdin=subprocess.PIPE, stderr=log)
     x0, y0 = xy(pts[0])
     cv.disc(x0, y0, lw * 3, (64, 196, 190))
     small = max(2, scale - 1)
@@ -2373,8 +2381,10 @@ def render_route(points: Sequence[GpsPoint], w: int, h: int, header: str, out: P
         proc.stdin.close()
     except BrokenPipeError:
         pass
-    err = proc.stderr.read().decode(errors="replace")
     proc.wait()
+    log.seek(0)
+    err = log.read().decode(errors="replace")
+    log.close()
     if proc.returncode != 0:
         warn(err.strip()[:300])
     return proc.returncode == 0
@@ -2577,9 +2587,11 @@ def health_report(clips: Sequence[Clip], broken: Sequence[Clip], gap_min: float,
         clock.append(f"{len(odd)} clip(s) dated {first[0].name_time:%Y-%m-%d}" +
                      (f" to {first[-1].name_time:%Y-%m-%d}" if first[-1].name_time.date() != first[0].name_time.date() else "") +
                      f", e.g. {first[0].path.name}: the clock was reset or never set")
-    for cam in {c.camera for c in clips}:
-        seq = sorted((c for c in clips if c.camera == cam and c.seq is not None and c.name_time and c not in odd),
-                     key=lambda c: c.seq)
+    for cam, kind in {(c.camera, c.kind) for c in clips}:      # 70mai counts emergency clips separately
+        seq = sorted((c for c in clips if (c.camera, c.kind) == (cam, kind) and c.seq is not None and c.name_time
+                      and c not in odd), key=lambda c: c.seq)
+        if len({c.seq for c in seq}) < len(seq):
+            continue      # numbers repeat: the counter started over (a formatted card, or one that counts per day)
         for a, b in zip(seq, seq[1:]):
             back = (a.name_time - b.name_time).total_seconds()
             if 0 < b.seq - a.seq <= 5 and back > 600:
@@ -3186,13 +3198,18 @@ def cmd_privacy(args) -> int:
            (["stamp blurred (re-encoded)"] if blur else ["picture untouched"])
     info(f"{len(clips)} clip(s): " + ", ".join(what))
     done = skipped = failed = 0
+    made = set()
     for c in clips:
         root = next((p for p in paths if p.is_dir() and p in c.path.parents), c.path.parent)
         rel = c.path.relative_to(root)
         if args.replace:
             out = c.path.with_name(f".{c.path.stem}.private{c.path.suffix}")
         else:
-            out = out_root / rel
+            out, n = out_root / rel, 1
+            while out in made:                          # the same path in two of the folders given
+                n += 1
+                out = (out_root / rel).with_name(f"{rel.stem}-{n}{rel.suffix}")
+            made.add(out)
             if out.exists():
                 skipped += 1
                 info(f"  skip  {rel} (already done)")
@@ -3587,6 +3604,8 @@ def cmd_film(args) -> int:
     drives = group_trips(clips, args.gap)
     if args.drive:
         drives = [t for t in drives if t.index in args.drive]
+    if not drives:
+        die("no drives match")
     driving = [c for t in drives for c in t.clips]          # a time without a date means a day with these drives
     lo = parse_when(args.start, driving) if args.start else None
     hi = parse_when(args.end, driving) if args.end else None
@@ -3660,7 +3679,10 @@ def cmd_film(args) -> int:
         W = int(round(H * 16 / 9 / 2)) * 2
     else:
         W = int(round(H * src_w / src_h / 2)) * 2
-    vf = frame_filter(src_w, src_h, W, H, keep_stamp=args.frame == "full")
+    def vf(c: Clip) -> str:       # per clip: a camera's resolution setting can change between drives
+        size = c.video or {}
+        return frame_filter(int(size.get("width") or src_w), int(size.get("height") or src_h), W, H,
+                            keep_stamp=args.frame == "full")
     gop = keyframe_interval(mine[0])
 
     out_dir = ensure_output_dir(Path(args.out).expanduser() if args.out else default_out(paths, "films"))
@@ -3693,7 +3715,7 @@ def cmd_film(args) -> int:
         todo = [pc for slot in slots for pc in slot if pc.factor]
         info(f"  rendering {len(todo)} piece(s) ...")
         with ThreadPoolExecutor(max_workers=3) as pool:      # decoding is the slow part; run a few side by side
-            done = dict(zip((id(pc) for pc in todo), pool.map(lambda pc: render_piece(pc, vf, gop), todo)))
+            done = dict(zip((id(pc) for pc in todo), pool.map(lambda pc: render_piece(pc, vf(pc.clip), gop), todo)))
         parts += [pc.out for slot in slots for pc in slot if not pc.factor or done.get(id(pc))]
         if route_s:
             header = f"{lines[0]}".upper()
@@ -4708,11 +4730,12 @@ def cmd_social(args) -> int:
         tmp_out = out.with_name(f".{out.name}.partial.mp4")
         graph = (f"[0:v]fps={SOC_FPS},setpts=N/{SOC_FPS}/TB,pad={SOC_W}:{SOC_H}:0:{cam_y}[c];"
                  f"[c][1:v]overlay=0:0:shortest=1,format=yuv420p[v]")
+        log = tempfile.TemporaryFile()  # not a pipe: one nobody reads until the end fills up and stalls ffmpeg
         proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"] + inputs +
                                 ["-filter_complex", graph, "-map", "[v]"] + audio + film_encoder(True) +
                                 ["-r", str(SOC_FPS), "-frames:v", str(frames), "-t", f"{frames / SOC_FPS:.3f}",
                                  "-map_metadata", "-1", "-movflags", "+faststart", str(tmp_out)],
-                                stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                                stdin=subprocess.PIPE, stderr=log)
         k = 0
         try:
             for n in range(frames):
@@ -4768,8 +4791,10 @@ def cmd_social(args) -> int:
             proc.stdin.close()
         except BrokenPipeError:
             pass
-        err = proc.stderr.read().decode(errors="replace")
         proc.wait()
+        log.seek(0)
+        err = log.read().decode(errors="replace")
+        log.close()
         if proc.returncode != 0 or not tmp_out.exists():
             if tmp_out.exists():
                 tmp_out.unlink()
@@ -4965,6 +4990,8 @@ def cmd_trails(args) -> int:
         drives = group_trips(clips, args.gap)
         if args.drive:
             drives = [t for t in drives if t.index in args.drive]
+        if not drives:
+            die("no drives match")
         driving = [c for t in drives for c in t.clips]
         lo = parse_when(args.start, driving) if args.start else None
         hi = parse_when(args.end, driving) if args.end else None
@@ -5153,6 +5180,7 @@ def read_memory(mem: Path) -> List[dict]:
         sheets = sorted((notes.parent / "sheets").glob("*.jpg"))
         in_comment = False
         for line in notes.read_text(encoding="utf-8").splitlines():
+            line = re.sub(r"<!--.*?-->", "", line)
             if "<!--" in line:
                 in_comment = True
             if in_comment:

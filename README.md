@@ -146,15 +146,17 @@ Strongest of each: braking 0.45 g (16:54:07), acceleration 0.00 g, turning 0.00 
 ```text
   [PROBLEM] 1 clip(s) can't be read, 1 of them in the middle of a drive
               NO20261119-165405-000826B.MP4: recorded in the middle of a drive
-  [PROBLEM] 1 gap(s) in the recording during a drive, 1 while moving
+  [check]   1 gap(s) in the recording while driving
               2026-11-19 16:54:05: front camera, 4 s missing, at 36 km/h (between NO20261119-165401-000825F.MP4 and NO20261119-165409-000827F.MP4)
   [PROBLEM] The camera's clock may be wrong
               1 clip(s) dated 2015-01-01, e.g. EV20150101-000012-000279F.MP4: the clock was reset or never set
   [ok]      2 emergency clip(s)
 
-Verdict: 3 problem(s).
-  Gaps, short or unreadable clips mid-drive are signs of a slow or failing card. Back up the footage, format the
-  card in the camera, and if it happens again use a high-endurance card (U3/V30).
+Verdict: 2 problem(s), 1 thing(s) to check.
+  Gaps while driving, clips cut short and unreadable clips can mean a slow or failing card (or the camera was busy,
+  e.g. playing footage back in its app). If it keeps happening, back up the footage, format the card in the camera,
+  and use a high-endurance card (U3/V30).
+  Set the camera's clock in its app or menu. Wrong times make footage hard to find and weaker as evidence.
 ```
 
 (Shortened, from the test suite's generated footage with one clip deleted, one damaged and one misdated.) It also says how much space an hour of driving takes and how many hours the card holds before it loops: about 4 hours on a 64 GB card for a 5 MP front and 1080p rear camera.
