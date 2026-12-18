@@ -865,7 +865,8 @@ def concat_files(parts: Sequence[Path], ref: Optional[Clip], out: Path, mute: bo
         maps = ["-map", "0:v:0"] + ([] if mute else ["-map", "0:a:0?"])
         # By default the concat demuxer rewrites H.264 to repeat its setup data in every keyframe.
         # When every clip has identical setup data that isn't needed, so packets stay bit-identical.
-        same_setup = len({extradata_hash(p) for p in parts}) == 1
+        with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 4))) as pool:
+            same_setup = len(set(pool.map(extradata_hash, parts))) == 1
         demux = ["-f", "concat", "-safe", "0"] + (["-auto_convert", "0"] if same_setup else [])
         extra_in, extra_out = [], []
         if srt and subtitle_args(out):
@@ -2659,6 +2660,10 @@ def cmd_scan(args) -> int:
     require_ffmpeg()
     paths = [Path(p).expanduser() for p in args.paths]
     clips, broken = scan(paths)
+    if args.json or args.clips:
+        # every clip's GPS gets listed: read them side by side (cached for the loops below)
+        with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 4))) as pool:
+            list(pool.map(read_gps, clips))
     if args.json:
         out = []
         for c in clips:
