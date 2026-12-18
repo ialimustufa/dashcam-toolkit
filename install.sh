@@ -184,7 +184,11 @@ EOF
     if [ "$mode" = "uninstall" ]; then
       if [ ! -e "$dest" ]; then echo "  -     $label: not installed"; continue; fi
       if [ "$dry" -eq 1 ]; then echo "  would remove  $pdest"; continue; fi
-      rm -rf "$dest" && echo "  removed  $label: $pdest" && ok=$((ok + 1))
+      if rm -rf "$dest"; then
+        echo "  removed  $label: $pdest"; ok=$((ok + 1))
+      else
+        echo "  FAIL  $label: couldn't remove $pdest" >&2; failed=$((failed + 1))
+      fi
       continue
     fi
 

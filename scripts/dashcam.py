@@ -237,10 +237,14 @@ def verified_copy(src: Path, dst: Path) -> Tuple[bool, str]:
 
 
 def copy_name(c: Clip, group: Sequence[Clip]) -> str:
-    """The clip's file name, with its camera in front when another clip being copied has the same name
-    (some cameras name front and rear files alike and tell them apart only by folder)."""
-    same = sum(1 for o in group if o.path.name == c.path.name)
-    return c.path.name if same == 1 else f"{c.camera}_{c.path.name}"
+    """The clip's file name, made unique among the clips copied together: some cameras name front and rear
+    files alike and tell them apart only by folder. The camera goes in front, then a number if that's not enough
+    (two folders the tool can't tell apart are both the "unknown" camera)."""
+    same = [o for o in group if o.path.name == c.path.name]
+    if len(same) == 1:
+        return c.path.name
+    n = [o for o in same if o.camera == c.camera].index(c) + 1
+    return f"{c.camera}_{c.path.stem}{f'-{n}' if n > 1 else ''}{c.path.suffix}"
 
 
 def append_checksums(sums_file: Path, entries: List[Tuple[str, str]]) -> None:
@@ -2740,7 +2744,10 @@ def cmd_import(args) -> int:
         plan.append((c, t))
 
     need = sum(c.size for c, t in plan if not (t.exists() and t.stat().st_size == c.size))
-    free = shutil.disk_usage(next(p for p in [dest, *dest.parents] if p.exists())).free
+    root = next((p for p in [dest, *dest.parents] if p.exists()), None)
+    if root is None:
+        die(f"can't reach the destination: {dest}")
+    free = shutil.disk_usage(root).free
     info(f"Importing {len(plan)} files from {src} to {dest} ({human_size(need)} to copy, {human_size(free)} free)")
     if need > free:
         die("not enough free space at the destination")

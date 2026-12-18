@@ -161,9 +161,10 @@ class TestParsing(unittest.TestCase):
         from types import SimpleNamespace
         group = [SimpleNamespace(path=Path(f"/card/{folder}/{name}"), camera=cam)
                  for folder, name, cam in (("Front", "0001.MP4", "front"), ("Rear", "0001.MP4", "rear"),
-                                           ("Rear", "0002.MP4", "rear"))]
+                                           ("Rear", "0002.MP4", "rear"), ("CH1", "0003.MP4", "unknown"),
+                                           ("CH2", "0003.MP4", "unknown"))]
         self.assertEqual([dashcam.copy_name(c, group) for c in group],
-                         ["front_0001.MP4", "rear_0001.MP4", "0002.MP4"])
+                         ["front_0001.MP4", "rear_0001.MP4", "0002.MP4", "unknown_0003.MP4", "unknown_0003-2.MP4"])
 
     def test_70mai(self):
         c = self.parse("Normal/Front/NO20261119-165401-000825F.MP4")
