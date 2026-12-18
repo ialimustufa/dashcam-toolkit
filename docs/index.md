@@ -10,7 +10,7 @@ hide:
 
 # Your dashcam footage, <span>finally useful.</span>
 
-Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, a short film of a road trip, a vertical video for social media, evidence packs for your insurer, a health check for the card, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
+Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, a short film of a road trip, a vertical video for social media, light trails from night drives, a searchable memory of what each drive passed, evidence packs for your insurer, a health check for the card, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
 
 [Get started](getting-started/install.md){ .md-button .md-button--primary }
 [See the guides](guides/trips.md){ .md-button }
@@ -69,6 +69,22 @@ Whole drives with your speed on screen, the moment something happened (even if y
     A video of a drive for Reels, Shorts or TikTok, laid out like the replay: the G-force meter and speedometer on the video, a speed chart and a map that follows the car.
 
     [:octicons-arrow-right-24: Make a vertical video](guides/social.md)
+
+-   :material-creation:{ .lg .middle } **Light trails**
+
+    ---
+
+    Night traffic as a long-exposure photo, and a short video of the trails building up, in vertical and horizontal. It finds the best stops and stretches of road by itself.
+
+    [:octicons-arrow-right-24: Make light trails](guides/light-trails.md)
+
+-   :material-brain:{ .lg .middle } **Road memory**
+
+    ---
+
+    Your agent notes what each drive passed, so you can ask "when did I pass a sleeper bus?" long after the card has recorded over the footage.
+
+    [:octicons-arrow-right-24: Keep a road memory](guides/road-memory.md)
 
 </div>
 

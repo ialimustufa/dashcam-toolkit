@@ -1,6 +1,6 @@
 ---
 name: dashcam-toolkit
-description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import a card with verified copies, check a card for gaps, damaged clips and a wrong clock, join clips into one video per drive with live speed subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map, make a short road-trip film or a vertical video for Reels, Shorts and TikTok, read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or a road-trip or social media video, or wants to remove the audio from car videos, even if they don't name the skill.
+description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import a card with verified copies, check a card for gaps, damaged clips and a wrong clock, join clips into one video per drive with live speed subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map, make a short road-trip film or a vertical video for Reels, Shorts and TikTok, turn night traffic into light-trail long exposures, keep a searchable road memory of what each drive passed ("when did I pass a yellow truck?"), read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or a road-trip or social media video, light trails or long exposures of driving, or wants to search their drives by what was seen or remove the audio from car videos, even if they don't name the skill.
 compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). No Python packages needed.
 ---
 
@@ -64,6 +64,8 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 | Replay a drive with the route on a map and a speed chart | `replay FOLDER` (one `.html` page per drive, next to the joined videos) |
 | A short video of a drive or road trip to watch or share | `film FOLDER` (2 minutes by default; see "Road-trip film" below) |
 | A vertical video of a drive for Instagram Reels, YouTube Shorts or TikTok | `social FOLDER --drive N` (45 s by default; see "Vertical video" below) |
+| Light trails: night traffic as a long-exposure photo and a short video, for posting | `trails FOLDER` (see "Light trails" below) |
+| Remember what each drive passed, so it can be searched later ("when did I pass a yellow truck?") | `remember FOLDER`, then write notes from the sheets, then `recall WORDS` (see "Road memory" below) |
 | Check the card or camera: missing footage, damaged clips, wrong date, how long the card lasts | `health CARD` |
 | See what the G-sensor / emergency button saved | `events FOLDER` (`--collect` to copy them out) |
 | Send footage to insurance, police or a lawyer | `pack FOLDER --at "..." --note "..." --zip` |
@@ -148,6 +150,30 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 - `--title`, `--music FILE` (the user's own file; remind them about the rights), `--camera rear` (rear as the main picture), `--no-pip`, `--no-map` (no Esri map tiles: the route on its own, works offline), `--keep-stops`.
 - No audio unless `--music`, no GPS track, no metadata. H.264, 30 fps, about 5 Mb/s (28 MB for 45 s).
 
+## Light trails
+
+`trails FOLDER` turns night traffic into a long-exposure photo and a short video of the trails building up: 1.5 s of plain footage, the trails building for 5 to 8 s, then the finished picture held for 3 s with the date and time (and `--title`). Each shot gives `<time>_light-trails.jpg` (1920 wide), `_vertical.mp4` (1080x1920) and `_horizontal.mp4` (1920x1080), with no audio.
+
+- **It picks the moments itself.** It tries every stop (the car stands still and the traffic streaks past, so buildings stay sharp) and one moment a minute of driving at 30 km/h or more (the streetlights streak past: a warp-speed look). It scores how much the lights move and keeps the best `--count` (3), ranking stops and moving shots separately so both kinds come out. It needs the GPS track to find them, and the dark: daylight moments are skipped.
+- **`--at TIME`** makes one at a moment you choose (repeat for more), for example one found on a contact sheet. `--seconds` sets how long the trails build (default 8 s standing still, 5 s moving).
+- **Only lights build up**, so lit car paint doesn't smear. The lens bulge is eased, the picture graded a little, and the camera's stamp cropped off. When picking, it leaves out the first and last 3 minutes of each drive (`--hide-ends`), where people live and park.
+- Show the user the photos and let them choose. Before they post one, mention readable number plates of nearby cars (at stops especially) and whether the place gives away where they live or work. It's re-encoded (H.264), so not for evidence.
+
+## Road memory
+
+`remember FOLDER` saves each drive into road memory: `~/dashcam-memory/<date>_<time>/` (`--memory DIR` for elsewhere), with contact sheets of the front camera (a frame every 10 s, `--every`), the GPS track (`track.csv`) and a `notes.md` for you to fill in. Drives already in memory are skipped and notes are never overwritten, so offer it after every `import`: the card records over its oldest footage after a few hours of driving, and the notes outlast it.
+
+1. Run `remember` and note the folders it prints for new drives.
+2. Look at every sheet of each new drive, in order (read the JPEG files). A 30-minute drive is about 12 sheets.
+3. Write what you see into that drive's `notes.md`, one line per thing, starting with the time printed under the frame:
+
+   `- 01:05:20 white Maruti Ertiga changing lanes on the Sea Link`
+
+   Note vehicles (colour, type, make when clear), the road (tunnel, bridge, flyover, toll, jam, roadworks), landmarks, the place names on signs, the weather, people and animals, and anything that happened. Use the plain words people search with. About one line per 30 s of driving is plenty; more where something happens. Don't copy number plates, and never write down where the user lives.
+4. Tell the user how many notes you wrote, and one or two things you saw.
+
+`recall WORDS` searches every note (all the words, any case) and prints each match with its date, time, speed, a map link and the sheet it came from. `recall` alone lists every note, and `--json` gives them as data. When the user asks "when did I pass...", "have I ever seen..." or "which drive had...", run `recall` first, trying other words too (truck or lorry, bike or motorbike). Then cut the moment with `moment` if the footage is still on the card or in the library; if nothing matches, `sheet` on the footage that's still there.
+
 ## Card health
 
 `health CARD` checks a card (or a folder copied from one) and prints a verdict:
@@ -195,7 +221,7 @@ It also says how much space an hour of driving takes, how many hours the card ho
   - Cuts start on a keyframe. Dashcams write one every second, so a cut can begin up to a second before the requested time.
 - **Re-encoded:**
   - `privacy --blur-stamp`. It uses the hardware encoder on a Mac and x265/x264 elsewhere, at the source bitrate.
-  - `film` and `social`, which are H.264 at 5-7 Mb/s, made for watching and sharing.
+  - `film`, `social` and `trails`, which are H.264 at up to 8 Mb/s, made for watching and sharing.
 
   Say so when you use either.
 - **Emergency clips fill gaps in joined drives.** 70mai cameras stop the normal recording while they save an emergency clip, leaving about 24 s missing from `Normal/` each time. `trips`, `replay` and `film` cut the missing part out of the emergency clip and join it in (up to a second repeats at the join). The output says "N of them emergency footage filling a gap".

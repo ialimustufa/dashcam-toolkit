@@ -246,6 +246,42 @@ Options:
 - `--no-map`: no map tiles (no internet needed; the route is drawn on a plain background).
 - `--keep-stops`, `--gap MIN`, `--out DIR`.
 
+## trails PATHS
+
+Light trails: night traffic as a long-exposure photo, and a short video of the trails building up. For each shot, in `dashcam-output/light-trails/`:
+- `<date>_<time>_light-trails.jpg`: the finished picture, 1920 wide (a 4:3 camera gives 1920x1296).
+- `..._vertical.mp4` (1080x1920: the picture across the middle on a blurred copy of itself, the caption under it) and `..._horizontal.mp4` (1920x1080, caption bottom left). 1.5 s of plain footage, the trails building up for `--seconds`, then the picture held for 3 s while the caption (`--title`, the date and the time) fades in. No audio.
+
+How it's made:
+- **Picking moments** (without `--at`): every stop of 14 s or more in the GPS track (8 s of it, from 3 s after the car stops) and one moment a minute where the speed stays at 30 km/h or more for 5 s. Each is rendered small and scored by the share of the picture that lights pass over; moments that aren't dark (mean brightness over 90 of 255) are dropped. Stops and moving shots are each ranked against their own best, and the top `--count` at least a minute apart are made. A shot never spans two clips.
+- **The trails:** pixels near white (above about 80% brightness) are kept at their brightest over the shot (ffmpeg `lagfun`) and laid over the live picture with "lighten", so headlights, taillights and streetlights leave trails while lit paint and the road don't. Before that, the bottom tenth (the stamp) is cropped off, the lens bulge eased (`lenscorrection`) and noise reduced; after it, a light grade (contrast, saturation, vignette).
+- **Re-encoded:** H.264 High, CRF 22 capped at 8 Mb/s, `+faststart`. The caption is drawn by the tool (as for `social`).
+- **Speed:** trying 30 moments takes about 30 s; each shot about 10 s to make (5 MP footage, recent Mac).
+
+Options:
+- `--at TIME`: make one at this moment instead of picking (repeat for more). It warns if the moment looks like daylight.
+- `--count N`: how many to pick (default 3). `--seconds S`: how long the trails build (default 8 standing still, 5 moving).
+- `--title TEXT`: shown above the date and time.
+- `--drive N`, `--from TIME`/`--to TIME`: where to look. `--hide-ends MIN`: leave out the first and last MIN minutes of each drive when picking (default 3).
+- `--camera`, `--gap MIN`, `--out DIR`.
+
+## remember PATHS
+
+Road memory: saves each drive (normal and emergency clips, split as `sheet` does) into `~/dashcam-memory/<YYYY-MM-DD_HH-MM>/`:
+- `sheets/`: contact sheets of one camera, 4x4 frames 384 px wide, one every `--every` seconds, labelled with the time and speed (as `sheet` makes them).
+- `track.csv`: `time,lat,lon,speed_kmh`, one row per second of GPS.
+- `notes.md`: a heading and a comment saying how to write notes. Each note is a line `- HH:MM[:SS] what was seen`, written by the agent (or the user) from the sheets.
+
+A drive whose folder already has sheets is skipped, and `notes.md` is never overwritten, so it can run after every import. Nothing is written next to the footage.
+
+Options: `--memory DIR` (default `~/dashcam-memory`), `--every SECONDS` (default 10), `--drive N`, `--camera`, `--gap MIN`.
+
+## recall [WORDS]
+
+Searches road memory: every note line in `*/notes.md` that contains all the words (any case). Lines inside the `<!-- -->` comment don't count. Each match shows the date and time (a time earlier than the drive's start is taken as after midnight), the speed and a map link from `track.csv`, and the contact sheet with that frame. With no words it lists every note. Exit code 1 if nothing matches.
+
+Options: `--memory DIR` (default `~/dashcam-memory`), `--json` (time, note, drive, speed_kmh, lat, lon, sheet).
+
 ## health PATHS
 
 Reads a card or folder and prints findings marked `[ok]`, `[check]` or `[PROBLEM]`, then a verdict. Exits 0 either way.

@@ -87,6 +87,18 @@ The G-forces are worked out for each GPS point from the speed and heading one se
 
 `social` uses the same plan and speed-up as `film`, but renders each piece of footage with the other camera already in its corner, so the two stay in step. The dashboard is drawn by the tool itself, frame by frame, and piped to ffmpeg as RGBA to lay over the camera picture: text comes from a small TrueType reader (Arial on a Mac or Windows, DejaVu Sans or Liberation Sans on Linux; the pixel font if there's none), and the gauges, route and chart are anti-aliased polygons. Things that change are drawn once per value and reused (the speedometer once per km/h, the clock once per second), so a frame is mostly copying. The map is one large image, downloaded from Esri once at a zoom where the route spans about two screens; each frame shows the window around the car.
 
+## Light trails
+
+`trails` finds candidate moments in the GPS track: stops where the car stood still for at least 14 seconds (8 seconds of each, starting 3 seconds after the car stopped) and one moment a minute where the speed stays at 30 km/h or more for 5 seconds. Each is rendered small with ffmpeg and scored: the share of the picture where the built-up lights end up brighter than the first frame, and the first frame's mean brightness (over 90 out of 255 counts as daylight and is skipped). Stops and moving shots are each ranked against their own best.
+
+The trails themselves are one ffmpeg filter graph. The stamp strip is cropped off and the picture scaled to 1920 wide, its lens bulge eased (`lenscorrection`) and noise reduced (`hqdn3d`). A copy goes through a curve that keeps only pixels near white, and `lagfun` holds each pixel at its brightest; that is laid over the live picture with a "lighten" blend, so lights leave trails while everything else stays as it is. Then a light grade, and the vertical and horizontal layouts, with the caption drawn by the tool (as for `social`) and faded in.
+
+## Road memory
+
+`remember` writes one folder per drive, named by its start (`YYYY-MM-DD_HH-MM`), holding contact sheets made exactly as `sheet` makes them, the GPS track once a second as CSV, and `notes.md`. A folder that already has sheets is skipped, and an existing `notes.md` is never written over. The notes come from whoever looks at the sheets, usually the AI agent.
+
+`recall` reads every `notes.md`, skipping the comment at the top, and takes each line that starts with `- HH:MM` or `- HH:MM:SS` as a note. The date comes from the folder name; a time earlier than the drive's start is the next day. The speed and position come from `track.csv` at that second, and the contact sheet from the time range in its file name.
+
 ## Card health
 
 `health` works from what `scan` already reads (file names, durations, sizes) plus the GPS track. A gap is a hole of more than 2 seconds between one clip's end and the next clip's start from the same camera, within a drive; the GPS speed either side says whether the car was moving. An unreadable clip counts as mid-drive when the next clip from the same camera starts within one clip length of it. The hours a card holds are its size divided by the footage written per hour of driving, measured from the clips. `--deep` decodes every keyframe with ffmpeg and reports any error it prints.

@@ -304,6 +304,37 @@ class TestFilmAndHealthHelpers(unittest.TestCase):
         self.assertEqual(dashcam.drawable("Ali's trip \u2014 Goa! \u2600"), "Ali's trip Goa!")
 
 
+class TestTrailsAndMemoryHelpers(unittest.TestCase):
+    def test_trail_candidates(self):
+        pts = track([40] * 70 + [0] * 20 + [40] * 70)           # driving, a 20 s stop, driving
+        t0 = pts[0].time
+        clip = dashcam.Clip(path=Path("NO.MP4"), name_time=t0, camera="front", kind="normal", profile="70mai",
+                            _probe={"format": {"duration": "160"}, "streams": [{"codec_type": "video"}]}, _start=t0)
+        shots = dashcam.trail_candidates(pts, [clip], None)
+        # the stop (from 3 s in, 8 s long); one moving moment a minute (5 s), each with 1.5 s of footage before it
+        self.assertEqual(sorted((s.t0, s.secs, s.stopped) for s in shots),
+                         [(2, 5, False), (62, 5, False), (73, 8, True), (122, 5, False)])
+
+    def test_read_memory(self):
+        mem = Path(tempfile.mkdtemp(prefix="dashcam-memory-"))
+        self.addCleanup(shutil.rmtree, mem, True)
+        drive = mem / "2026-11-22_23-50"
+        (drive / "sheets").mkdir(parents=True)
+        for name in ("2026-11-22_23-50-00_to_23-59-50_front_every10s.jpg",
+                     "2026-11-23_00-00-00_to_00-09-50_front_every10s.jpg"):
+            (drive / "sheets" / name).write_bytes(b"")
+        (drive / "notes.md").write_text(dashcam.NOTES_HEAD.format(label="2026-11-22 23:50-00:10", example="23:50:00")
+                                         + "- 23:55:10 red double-decker bus\n* 00:05 cow on the road\nnot a note\n")
+        (drive / "track.csv").write_text("time,lat,lon,speed_kmh\n2026-11-23 00:05:00,19.1,72.8,12\n")
+        notes = dashcam.read_memory(mem)
+        self.assertEqual([(n["time"], n["note"]) for n in notes],           # the example in the header isn't a note
+                         [(dt.datetime(2026, 11, 22, 23, 55, 10), "red double-decker bus"),
+                          (dt.datetime(2026, 11, 23, 0, 5), "cow on the road")])        # past midnight
+        self.assertEqual((notes[1]["speed_kmh"], notes[1]["lat"]), (12.0, 19.1))
+        self.assertTrue(notes[1]["sheet"].endswith("00-00-00_to_00-09-50_front_every10s.jpg"))
+        self.assertIsNone(notes[0]["speed_kmh"])
+
+
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
 class TestCommands(unittest.TestCase):
     @classmethod
@@ -599,6 +630,45 @@ class TestCommands(unittest.TestCase):
         amber = sum(1 for i in range(0, len(frame), 3)
                     if frame[i] > 200 and 140 < frame[i + 1] < 215 and frame[i + 2] < 70)
         self.assertGreater(amber, 2000)            # the speedometer, the chart and the route are drawn
+
+    def test_trails(self):
+        out = self.out("light-trails")
+        r = run("trails", self.card, "--out", out, check=False)     # 4 s clips: nothing long enough to try
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--at", r.stderr)
+        r = run("trails", self.card, "--at", "2026-11-19 16:54:06", "--seconds", "1.5", "--title", "Test",
+                "--out", out)
+        self.assertIn("daylight", r.stderr)                        # the test picture is bright
+        stem = out / "2026-11-19_16-54-06_light-trails"
+        still = ffprobe_json(stem.with_suffix(".jpg"))["streams"][0]
+        self.assertEqual((still["width"], still["height"]), (1920, 1296))   # 320x240 less the stamp, 1920 wide
+        for suffix, size in (("_vertical.mp4", (1080, 1920)), ("_horizontal.mp4", (1920, 1080))):
+            video = Path(f"{stem}{suffix}")
+            v = ffprobe_json(video)["streams"]
+            self.assertEqual([(s["codec_type"], s["codec_name"], s["width"], s["height"]) for s in v],
+                             [("video", "h264") + size])
+            self.assertAlmostEqual(duration(video), 1 + 1.5 + 3, delta=0.2)  # 1 s before (the clip starts there)
+
+    def test_remember_and_recall(self):
+        mem = self.out("memory")
+        r = run("remember", self.card, "--memory", mem, "--every", "2")
+        drive = mem / "2026-11-19_16-54"
+        self.assertIn(str(drive), r.stdout)
+        self.assertEqual(len(list((drive / "sheets").glob("*.jpg"))), 1)
+        rows = list(csv.DictReader((drive / "track.csv").read_text().splitlines()))
+        self.assertEqual((rows[0]["time"], rows[0]["speed_kmh"]), ("2026-11-19 16:54:01", "36"))
+        notes = drive / "notes.md"
+        notes.write_text(notes.read_text() + "- 16:54:03 Red bus overtaking\n- 16:54:09 parked\n")
+        r = run("recall", "red", "BUS", "--memory", mem)
+        self.assertIn("1 note(s) match", r.stdout)
+        self.assertIn("2026-11-19 16:54:03    36 km/h  Red bus overtaking", r.stdout)
+        self.assertEqual(run("recall", "tram", "--memory", mem, check=False).returncode, 1)
+        found = json.loads(run("recall", "--memory", mem, "--json").stdout)
+        self.assertEqual([n["note"] for n in found], ["Red bus overtaking", "parked"])
+        before = notes.read_text()
+        r = run("remember", self.card, "--memory", mem, "--every", "2")
+        self.assertIn("already in memory", r.stdout)
+        self.assertEqual(notes.read_text(), before)                 # notes are never overwritten
 
     def test_health(self):
         card = self.tmp / "health-card"

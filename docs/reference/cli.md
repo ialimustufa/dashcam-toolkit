@@ -250,6 +250,56 @@ A vertical video (1080x1920) of one drive for Reels, Shorts or TikTok: the camer
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/social`. |
 
+## trails
+
+```text
+trails PATHS [--at TIME ...] [--count N] [--seconds S] [--title TEXT] [--drive N] [--from TIME] [--to TIME]
+             [--hide-ends MIN] [--camera CAM] [--gap MIN] [--out DIR]
+```
+
+Light trails: night traffic as a long-exposure photo, and a vertical and a horizontal video of the trails building up. Without `--at`, it tries every stop and a moment each minute of driving, and keeps the best. Re-encoded as H.264. [Guide](../guides/light-trails.md)
+
+| Option | |
+|---|---|
+| `--at TIME` | Make one at this moment instead of picking. Repeat for more. |
+| `--count N` | How many to pick. Default 3. |
+| `--seconds S` | How long the trails build up. Default 8 standing still, 5 moving. |
+| `--title TEXT` | Shown above the date and time on the finished picture. |
+| `--drive N`, `--from`, `--to` | Where to look. |
+| `--hide-ends MIN` | When picking, leave out the first and last MIN minutes of each drive. Default 3. |
+| `--camera` | Default front. |
+| `--gap MIN` | Default 5. |
+| `--out DIR` | Default `dashcam-output/light-trails`. |
+
+## remember
+
+```text
+remember PATHS [--memory DIR] [--every SECONDS] [--drive N] [--camera CAM] [--gap MIN]
+```
+
+Road memory: saves each drive's contact sheets, GPS track and a `notes.md` for notes on what was seen. Drives already saved are skipped, and notes are never overwritten. [Guide](../guides/road-memory.md)
+
+| Option | |
+|---|---|
+| `--memory DIR` | Default `~/dashcam-memory`. |
+| `--every SECONDS` | Seconds between frames on the sheets. Default 10. |
+| `--drive N` | Only these drives. |
+| `--camera` | Default front. |
+| `--gap MIN` | Default 5. |
+
+## recall
+
+```text
+recall [WORDS ...] [--memory DIR] [--json]
+```
+
+Searches road memory for notes with all the words (any case), and prints each with its date, time, speed, a map link and its contact sheet. With no words, lists every note. Exit code 1 if nothing matches. [Guide](../guides/road-memory.md)
+
+| Option | |
+|---|---|
+| `--memory DIR` | Default `~/dashcam-memory`. |
+| `--json` | The notes as JSON. |
+
 ## health
 
 ```text
