@@ -2906,6 +2906,7 @@ def cmd_import(args) -> int:
     dest.mkdir(parents=True, exist_ok=True)
 
     copied = skipped = failed = moved = 0
+    listed: Dict[Path, set] = {}
     for c, t, matched in plan:
         rel = t.relative_to(dest)
         day_dir = dest / rel.parts[0]
@@ -2916,16 +2917,43 @@ def cmd_import(args) -> int:
                 failed += 1
                 warn(f"{rel} changed during import; leaving the source in place")
                 continue
+            digest = matched.digest
+            if digest is None:
+                if sums_file not in listed:
+                    try:
+                        text = sums_file.read_text(encoding="utf-8")
+                    except FileNotFoundError:
+                        text = ""
+                    listed[sums_file] = {line.partition("  ")[2] for line in text.splitlines()}
+                if in_day not in listed[sums_file]:
+                    # A run stopped between saving this copy and listing it.
+                    info(f"  adding missing checksum  {rel}")
+                    digest = sha256_file(t)
+                    if sha256_file(c.path) != digest:
+                        failed += 1
+                        warn(f"{rel} has the source's size and time but different content; left both alone")
+                        continue
+                    listed[sums_file].add(in_day)
             skipped += 1
             info(f"  skip    {rel}  (already imported)")
-            if matched.digest is None:
+            if digest is None:
                 continue
-            digest = matched.digest
         else:
+            before = import_signature(c.path.stat())
             ok, digest = verified_copy(c.path, t, exclusive=True)
             if not ok:
                 failed += 1
                 info(f"  FAILED  {rel}  (original left on the card)")
+                continue
+            try:
+                changed = import_signature(c.path.stat()) != before
+            except OSError:
+                changed = True
+            if changed:
+                # Still being written: the copy may hold only part of it.
+                t.unlink(missing_ok=True)
+                failed += 1
+                warn(f"{rel} changed while it was being copied, so it wasn't saved. Import it again once it's complete")
                 continue
             copied += 1
             info(f"  copied  {rel}  ({human_size(c.size)}, verified)")

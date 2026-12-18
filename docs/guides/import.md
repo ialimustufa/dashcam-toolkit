@@ -61,7 +61,7 @@ When sizes match but modification times differ, the toolkit compares SHA-256 che
 
 Import stops before copying if a source and its destination are the same file. For example, don't use `--move` to import a library's own day folder back into that library.
 
-Ctrl-C or a normal `kill` on macOS and Linux lets the toolkit remove the partial copy as it exits. After a forced stop (`kill -9`) or power loss, run the import again. Before checking free space, the toolkit looks in the destination folders for abandoned `.dashcam-copy-*.partial` files and removes them. A dry run leaves them alone.
+Ctrl-C or a normal `kill` on macOS and Linux lets the toolkit remove the partial copy as it exits. After a forced stop (`kill -9`) or power loss, run the import again. Before checking free space, the toolkit looks in the destination folders for abandoned `.dashcam-copy-*.partial` files and removes them. A dry run leaves them alone. If a run stopped after saving a copy but before listing it in `SHA256SUMS`, the next import compares that clip with the source by SHA-256 and adds the missing line.
 
 ## Emptying the card
 
@@ -69,7 +69,7 @@ Ctrl-C or a normal `kill` on macOS and Linux lets the toolkit remove the partial
 python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --move
 ```
 
-`--move` deletes each file from the card **only after** its copy has been verified. It compares SHA-256 checksums even when size and modification time match, and checks that neither file changed after comparison. The same full comparison runs with `--move --dry-run` so the preview reflects what would be copied.
+`--move` deletes each file from the card **only after** its copy has been verified. It compares SHA-256 checksums even when size and modification time match, and checks that neither file changed after comparison. The same full comparison runs with `--move --dry-run` so the preview reflects what would be copied. A file that changes while it's being copied, such as one still being written, is neither saved nor deleted. Import it again once it's complete.
 
 !!! warning
     Many cameras want to format the card themselves. After `--move`, use the camera's own "format card" option rather than formatting it on your computer.

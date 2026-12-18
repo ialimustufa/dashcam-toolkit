@@ -42,6 +42,7 @@ Behaviour on re-runs and clashes:
 - A different size or checksum gets a camera prefix and, if needed, a number. Import stops if a source and its destination are the same file.
 - Unreadable clips (often the last clip after a power cut) are still copied as-is, with a note.
 - Before checking free space, a repeat import cleans up abandoned `.dashcam-copy-*.partial` files in its destination folders. A dry run leaves them alone.
+- A file that changes while it's being copied isn't saved, and `--move` doesn't delete it. A repeat import adds any `SHA256SUMS` line that an interrupted run left out.
 
 Options:
 - `--move`: delete each source file only after its copy is verified. Use it only when the user wants the card emptied.

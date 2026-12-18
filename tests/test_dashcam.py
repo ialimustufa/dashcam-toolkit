@@ -674,6 +674,40 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
         self.assertEqual(dst.read_bytes(), src.read_bytes())
         self.assert_checksums(dst.parent)
 
+    def test_import_keeps_a_source_that_changes_while_copying(self):
+        lib = self.out("growing-library")
+        src = self.out("growing-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        real = dashcam.verified_copy
+
+        def copy_then_grow(a, b, **kw):
+            result = real(a, b, **kw)
+            with open(a, "ab") as f:    # the recording is still being written
+                f.write(b"more footage")
+            return result
+
+        with patch.object(dashcam, "verified_copy", side_effect=copy_then_grow), \
+                patch.object(dashcam, "warn") as warning, patch.object(dashcam, "info"):
+            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib), "--move"]), 1)
+        self.assertIn("changed while it was being copied", warning.call_args.args[0])
+        self.assertTrue(src.read_bytes().endswith(b"more footage"))
+        self.assertEqual(list(lib.rglob("*.MP4")), [])
+        self.assertEqual(list(lib.rglob("SHA256SUMS")), [])
+
+    def test_import_lists_a_copy_left_unlisted(self):
+        lib = self.out("unlisted-library")
+        src = self.out("unlisted-card") / "NO20261119-165401-000825F.MP4"
+        make_clip(src)
+        run("import", src.parent, lib)
+        sums = lib / "2026-11-19" / "SHA256SUMS"
+        sums.write_text("")     # as if the run stopped between saving the copy and listing it
+        self.assertIn("adding missing checksum", run("import", src.parent, lib).stdout)
+        self.assert_checksums(sums.parent)
+        # Once it's listed, a repeat import reads neither file.
+        with patch.object(dashcam, "sha256_file", side_effect=AssertionError("unexpected full read")), \
+                patch.object(dashcam, "info"):
+            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib)]), 0)
+
     def test_import_move_refuses_same_file(self):
         lib = self.out("import-self")
         src = lib / "2026-11-19" / "NO20261119-165401-000825F.MP4"
