@@ -8,8 +8,14 @@
 !!! tip "Ask your agent"
     *"Make light trails from last night's drive"*. The agent runs `trails`, shows you the photos, and can make more at moments you pick.
 
+![Four light-trail photos from a night drive in Mumbai: the Coastal Road tunnel with its signs streaking overhead, the Sea Link toll plaza, and two stretches of the Coastal Road](../assets/light-trails.jpg)
+
+*A real night drive along Mumbai's Coastal Road. `trails` picked the tunnel (top left) and the two stretches of road by itself. The Sea Link toll plaza (top right) was found in [road memory](road-memory.md) and made with `--at`:*
+
 ```bash
-python3 scripts/dashcam.py trails /Volumes/70MAI --drive 7
+python3 scripts/dashcam.py trails /Volumes/70MAI --from "2026-11-23 00:58" --to "2026-11-23 01:08" --hide-ends 0 \
+    --count 6 --title "Mumbai Coastal Road"
+python3 scripts/dashcam.py trails /Volumes/70MAI --at "2026-11-23 01:07:22" --title "Mumbai Coastal Road"
 ```
 
 ## How it picks the moments
@@ -29,6 +35,10 @@ For each moment, in `dashcam-output/light-trails/`:
 | `..._horizontal.mp4` | 1920x1080, with the caption at the bottom left. |
 
 Each video is 1.5 seconds of plain footage, then the trails building up, then the finished picture held for 3 seconds while the caption fades in: `--title` if you give one, and the date and time. About 10 to 13 seconds, with no audio.
+
+![Three frames of the vertical video in the tunnel: plain footage, the first trails, and the finished picture with the caption "Mumbai Coastal Road, 23 Nov 2026 · 01:00"](../assets/light-trails-video.jpg)
+
+*The vertical video from the tunnel: plain footage, the trails starting, and the finished picture with its caption.*
 
 ## How it looks good
 
