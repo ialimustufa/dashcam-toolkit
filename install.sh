@@ -67,15 +67,17 @@ cline|Cline|.cline|.agents/skills
     shift
   done
 
-  # Validate agent names.
+  # Validate agent names: exact names only, and no globbing (a name like ".*" must not turn into file names).
   local w
+  set -f
   for w in $wanted; do
-    if ! printf '%s\n' "$AGENTS" | grep -q "^$w|"; then
+    if ! printf '%s\n' "$AGENTS" | cut -d'|' -f1 | grep -qxF -- "$w"; then
       echo "Unknown agent: $w. Supported:" >&2
       printf '%s\n' "$AGENTS" | awk -F'|' 'NF { printf "  %-15s %s\n", $1, $2 }' >&2
       return 2
     fi
   done
+  set +f
 
   pretty() { case "$1" in "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
 
@@ -143,7 +145,9 @@ EOF
       else
         echo "Need curl or wget to download the skill." >&2; return 1
       fi
-      src="$(dirname "$(ls "$tmpdir"/*/SKILL.md 2>/dev/null | head -n1)")"
+      src="$(ls "$tmpdir"/*/SKILL.md 2>/dev/null | head -n1)"
+      [ -n "$src" ] || { echo "Download failed: the archive has no SKILL.md." >&2; return 1; }
+      src="$(dirname "$src")"
     fi
     src="$(cd "$src" 2>/dev/null && pwd -P)" || { echo "Skill folder not found: $from" >&2; return 1; }
     if [ ! -f "$src/SKILL.md" ] || [ ! -f "$src/scripts/dashcam.py" ]; then
@@ -151,7 +155,7 @@ EOF
     fi
   fi
 
-  local done_dirs="" ok=0 skipped=0 dest pdest
+  local done_dirs="" ok=0 skipped=0 failed=0 dest pdest
   while IFS='|' read -r id label dir; do
     [ -n "$id" ] || continue
     dest="$HOME/$dir/$SKILL_NAME"
@@ -203,6 +207,7 @@ EOF
     else
       rm -rf "$stage"
       echo "  FAIL  $label -> $pdest" >&2
+      failed=$((failed + 1))
     fi
   done <<EOF
 $targets
@@ -214,7 +219,8 @@ EOF
   elif [ "$mode" = "uninstall" ]; then
     echo "Removed from $ok folder(s)."
   else
-    echo "Installed in $ok folder(s), $skipped skipped. Start a new agent session to pick it up."
+    echo "Installed in $ok folder(s), $skipped skipped$([ "$failed" -eq 0 ] || echo ", $failed FAILED")." \
+         "Start a new agent session to pick it up."
     if ! command -v python3 >/dev/null 2>&1 && ! command -v py >/dev/null 2>&1; then
       echo
       echo "Note: the skill needs Python 3.8 or newer, which isn't installed yet (https://www.python.org/downloads/)."
@@ -229,6 +235,7 @@ EOF
       esac
     fi
   fi
+  [ "$failed" -eq 0 ]
 }
 
 # Everything is inside main() so a partially downloaded script never runs.

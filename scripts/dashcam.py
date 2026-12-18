@@ -236,12 +236,19 @@ def verified_copy(src: Path, dst: Path) -> Tuple[bool, str]:
         return False, ""
 
 
+def copy_name(c: Clip, group: Sequence[Clip]) -> str:
+    """The clip's file name, with its camera in front when another clip being copied has the same name
+    (some cameras name front and rear files alike and tell them apart only by folder)."""
+    same = sum(1 for o in group if o.path.name == c.path.name)
+    return c.path.name if same == 1 else f"{c.camera}_{c.path.name}"
+
+
 def append_checksums(sums_file: Path, entries: List[Tuple[str, str]]) -> None:
     """Append 'hash  relative/path' lines (shasum -a 256 -c compatible), skipping duplicates."""
     existing = set()
     if sums_file.exists():
-        existing = {line.strip() for line in sums_file.read_text().splitlines() if line.strip()}
-    with open(sums_file, "a") as f:
+        existing = {line.strip() for line in sums_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    with open(sums_file, "a", encoding="utf-8") as f:
         for digest, rel in entries:
             line = f"{digest}  {rel}"
             if line not in existing:
@@ -625,7 +632,7 @@ def write_gpx(points: Sequence[GpsPoint], path: Path, name: str) -> None:
         lines.append(f'    <trkpt lat="{p.lat:.6f}" lon="{p.lon:.6f}"><ele>{p.alt_m:.0f}</ele><time>{utc}</time>'
                      f"<course>{p.heading:.0f}</course><speed>{p.speed_kmh / 3.6:.2f}</speed></trkpt>")
     lines += ["  </trkseg></trk>", "</gpx>", ""]
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- trips
@@ -844,7 +851,7 @@ def concat_files(parts: Sequence[Path], ref: Optional[Clip], out: Path, mute: bo
     `srt`: optional telemetry subtitles to add as a subtitle track (the video is still copied as is).
     `faststart`: put the index at the front, so a browser can start playing before it has the whole file."""
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as lst:
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as lst:
         lst.write("ffconcat version 1.0\n")
         for p in parts:
             lst.write(f"file {concat_escape(p)}\n")
@@ -949,7 +956,6 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
     chosen = coverage(clips, ws, we)
     if not chosen:
         return False, 0.0, [], []
-    covered = sum(t1 - t0 for _, t0, t1 in chosen)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp_out = out.with_name(f".{out.name}.partial{out.suffix}")
     timeline: Timeline = []
@@ -969,7 +975,7 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
             ok = True
             for k, (c, t0, t1) in enumerate(chosen):
                 part = Path(td) / f"part{k}{out.suffix}"
-                ok = ok and cut_piece(c, t0, t1, part, mute)
+                ok = ok and cut_piece(c, t0, t1, part, mute, pad=1.0 if k == len(chosen) - 1 else 0.0)
                 parts.append(part)
             if ok:
                 offset = 0.0
@@ -982,7 +988,7 @@ def extract_window(clips: Sequence[Clip], ws: dt.datetime, we: dt.datetime, out:
         os.replace(tmp_out, out)
     elif tmp_out.exists():
         tmp_out.unlink()
-    return ok, covered, [c for c, _, _ in chosen], timeline
+    return ok, sum(t1 - t0 for _, t0, t1 in chosen), [c for c, _, _ in chosen], timeline
 
 
 def snapshot(clip: Clip, offset: float, out: Path) -> bool:
@@ -2166,11 +2172,12 @@ def hwaccel_args() -> List[str]:
     """Hardware video decoding where it's available (macOS VideoToolbox), else nothing."""
     global _HWACCEL
     if _HWACCEL is None:
-        _HWACCEL = []
+        found: List[str] = []
         if platform.system() == "Darwin":
             r = subprocess.run(["ffmpeg", "-hide_banner", "-hwaccels"], capture_output=True, text=True)
             if "videotoolbox" in r.stdout:
-                _HWACCEL = ["-hwaccel", "videotoolbox"]
+                found = ["-hwaccel", "videotoolbox"]
+        _HWACCEL = found          # set once it's known: worker threads asking meanwhile probe too, never get []
     return _HWACCEL
 
 
@@ -2724,15 +2731,16 @@ def cmd_import(args) -> int:
     plan: List[Tuple[Clip, Path]] = []
     used: Dict[Path, Path] = {}
     for c in files:
-        t = target(c)
-        if t in used and used[t] != c.path:
-            t = t.with_name(f"{c.camera}_{t.name}")
+        t = base = target(c)
+        n = 1
+        while t in used and used[t] != c.path:          # the same name from another camera or folder
+            n += 1
+            t = base.with_name(f"{c.camera}_{base.stem}{'' if n == 2 else f'-{n}'}{base.suffix}")
         used[t] = c.path
         plan.append((c, t))
 
     need = sum(c.size for c, t in plan if not (t.exists() and t.stat().st_size == c.size))
-    dest.mkdir(parents=True, exist_ok=True)
-    free = shutil.disk_usage(dest).free
+    free = shutil.disk_usage(next(p for p in [dest, *dest.parents] if p.exists())).free
     info(f"Importing {len(plan)} files from {src} to {dest} ({human_size(need)} to copy, {human_size(free)} free)")
     if need > free:
         die("not enough free space at the destination")
@@ -2742,17 +2750,20 @@ def cmd_import(args) -> int:
             info(f"  {state:<13} {c.path.relative_to(src) if src.is_dir() else c.path.name} -> {t.relative_to(dest)}")
         info("\nDry run: nothing was copied.")
         return 0
+    dest.mkdir(parents=True, exist_ok=True)
 
     copied = skipped = failed = moved = 0
-    sums: Dict[Path, List[Tuple[str, str]]] = {}
     for c, t in plan:
         rel = t.relative_to(dest)
         day_dir = dest / rel.parts[0]
+        sums_file, in_day = day_dir / "SHA256SUMS", str(t.relative_to(day_dir))
         if t.exists() and t.stat().st_size == c.size:
             skipped += 1
             info(f"  skip    {rel}  (already imported)")
             if args.move:
-                if sha256_file(t) == sha256_file(c.path):
+                digest = sha256_file(t)
+                if digest == sha256_file(c.path):
+                    append_checksums(sums_file, [(digest, in_day)])     # in case an earlier run stopped before this
                     c.path.unlink()
                     moved += 1
                 else:
@@ -2761,7 +2772,7 @@ def cmd_import(args) -> int:
         ok, digest = verified_copy(c.path, t)
         if ok:
             copied += 1
-            sums.setdefault(day_dir, []).append((digest, str(t.relative_to(day_dir))))
+            append_checksums(sums_file, [(digest, in_day)])     # now, so a stopped --move run loses no checksum
             info(f"  copied  {rel}  ({human_size(c.size)}, verified)")
             if args.move:
                 c.path.unlink()
@@ -2769,8 +2780,6 @@ def cmd_import(args) -> int:
         else:
             failed += 1
             info(f"  FAILED  {rel}  (copy didn't match the original; original left on the card)")
-    for day_dir, entries in sums.items():
-        append_checksums(day_dir / "SHA256SUMS", entries)
     info(f"\nDone: {copied} copied, {skipped} already there, {failed} failed."
          + (f" {moved} removed from the source after verifying." if args.move else ""))
     if broken:
@@ -2980,7 +2989,7 @@ def cmd_events(args) -> int:
             folder = out_dir / file_stamp(g[0].trigger)
             entries = []
             for c in g:
-                dst = folder / c.path.name
+                dst = folder / copy_name(c, g)
                 if dst.exists() and dst.stat().st_size == c.size:
                     continue
                 ok, digest = verified_copy(c.path, dst)
@@ -3032,11 +3041,13 @@ def cmd_pack(args) -> int:
                 originals.append(c)
     if not rows:
         die("no footage covers that time")
+    copy_failed = 0
     for c in originals:
-        dst = folder / "originals" / c.path.name
-        ok, _ = verified_copy(c.path, dst)
-        info(f"  original  originals/{c.path.name}  ({'verified copy' if ok else 'COPY FAILED'})")
+        name = copy_name(c, originals)
+        ok, _ = verified_copy(c.path, folder / "originals" / name)
+        info(f"  original  originals/{name}  ({'verified copy' if ok else 'COPY FAILED'})")
         if not ok:
+            copy_failed += 1
             notes.append(f"Copying {c.path.name} failed.")
         if c.audio is None:
             notes.append(f"{c.path.name} has no audio track; it may have been edited before this pack was made.")
@@ -3075,7 +3086,7 @@ def cmd_pack(args) -> int:
           "## Original files", "", "Unmodified, byte-for-byte copies of the camera's files.", "",
           "| File | Camera | Recorded | SHA-256 |", "|---|---|---|---|"]
     for c in originals:
-        rel = f"originals/{c.path.name}"
+        rel = f"originals/{copy_name(c, originals)}"
         r.append(f"| {rel} | {c.camera} | {fmt_time(c.start)} to {c.end:%H:%M:%S} | `{hashes.get(rel, '')}` |")
     r += ["", "## How to check nothing was changed", "",
           "The `SHA256SUMS` file lists a fingerprint of every file in this pack. In a terminal, in this folder, run:",
@@ -3085,14 +3096,17 @@ def cmd_pack(args) -> int:
         r += ["## Notes", ""] + [f"- {n}" for n in notes] + [""]
     r += [f"_Made with dashcam-toolkit {__version__} on {dt.datetime.now():%Y-%m-%d %H:%M}. "
           "Times come from the dashcam's clock, which may differ slightly from the real time._", ""]
-    (folder / "report.md").write_text("\n".join(r))
+    (folder / "report.md").write_text("\n".join(r), encoding="utf-8")
     entries.append((sha256_file(folder / "report.md"), "report.md"))
-    (folder / "SHA256SUMS").write_text("".join(f"{d}  {rel}\n" for d, rel in sorted(entries, key=lambda e: e[1])))
+    (folder / "SHA256SUMS").write_text("".join(f"{d}  {rel}\n" for d, rel in sorted(entries, key=lambda e: e[1])), encoding="utf-8")
     info("  report    report.md")
     info("  checksums SHA256SUMS")
     if args.zip:
         archive = shutil.make_archive(str(folder), "zip", root_dir=folder.parent, base_dir=folder.name)
         info(f"  zip       {Path(archive).name}")
+    if copy_failed:
+        warn(f"{copy_failed} original file(s) couldn't be copied; the pack is incomplete")
+        return 1
     info(f"\nDone. Pack is in {folder}")
     return 0
 
@@ -3243,7 +3257,7 @@ def cmd_log(args) -> int:
         info("No GPS data in these files, so distance and speed are missing.")
     out = Path(args.csv).expanduser() if args.csv else ensure_output_dir(default_out(paths, "logs")) / "drive-log.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "w", newline="") as f:
+    with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
@@ -3549,6 +3563,9 @@ def long_stops(points: Sequence[GpsPoint], min_seconds: float) -> List[Tuple[dt.
 
 def cmd_film(args) -> int:
     require_ffmpeg()
+    music = Path(args.music).expanduser() if args.music else None
+    if music and not music.is_file():
+        die(f"music file not found: {music}")
     paths = [Path(p).expanduser() for p in args.paths]
     clips, _ = scan(paths)
     if not clips:
@@ -3561,6 +3578,8 @@ def cmd_film(args) -> int:
     driving = [c for t in drives for c in t.clips]          # a time without a date means a day with these drives
     lo = parse_when(args.start, driving) if args.start else None
     hi = parse_when(args.end, driving) if args.end else None
+    if lo and hi and hi <= lo:
+        die("--to must be after --from")
     windows = []
     for t in drives:
         a, b = max(t.start, lo) if lo else t.start, min(t.end, hi) if hi else t.end
@@ -3571,7 +3590,7 @@ def cmd_film(args) -> int:
     cover = coverage([c for t, _, _ in windows for c in t.camera_clips(cam)])
     mine = [c for c, _, _ in cover]
     keeps = sorted(parse_keep(k, [c for t, _, _ in windows for c in t.clips]) for k in (args.keep or []))
-    points = gps_for_window(clips, windows[0][1], windows[-1][2])
+    points = [p for _, a, b in windows for p in gps_for_window(clips, a, b)]
 
     def covered(a: dt.datetime, b: dt.datetime) -> float:
         return sum(max(0.0, (min(c.start + dt.timedelta(seconds=t1), b) -
@@ -3672,14 +3691,11 @@ def cmd_film(args) -> int:
             die("nothing could be rendered")
         total = sum(media_duration(p) for p in parts)
         lst = td / "list.txt"
-        lst.write_text("ffconcat version 1.0\n" + "".join(f"file {concat_escape(p)}\n" for p in parts))
+        lst.write_text("ffconcat version 1.0\n" + "".join(f"file {concat_escape(p)}\n" for p in parts), encoding="utf-8")
         args_ff = ["-f", "concat", "-safe", "0", "-i", str(lst)]
         maps = ["-map", "0:v:0"]
         audio = ["-an"]
-        if args.music:
-            music = Path(args.music).expanduser()
-            if not music.exists():
-                die(f"music file not found: {music}")
+        if music:
             args_ff += ["-stream_loop", "-1", "-i", str(music)]
             maps += ["-map", "1:a:0"]
             audio = ["-af", f"afade=t=in:d=1,afade=t=out:st={max(0.0, total - 3):.2f}:d=3", "-c:a", "aac",
@@ -4447,6 +4463,9 @@ def render_social_piece(pc: SocialPiece, cam_w: int, cam_h: int, pip_w: int, pip
 
 def cmd_social(args) -> int:
     require_ffmpeg()
+    music = Path(args.music).expanduser() if args.music else None
+    if music and not music.is_file():
+        die(f"music file not found: {music}")
     paths = [Path(p).expanduser() for p in args.paths]
     clips, _ = scan(paths)
     lo = parse_when(args.start, clips) if args.start else None
@@ -4475,6 +4494,8 @@ def cmd_social(args) -> int:
         die(f"drive {t.index} has no {cam} camera footage (it has: {', '.join(t.cameras)})")
     other = None if args.no_pip else next((c for c in t.cameras if c != cam), None)
     front = coverage(t.camera_clips(cam), ws, we)
+    if not front:
+        die(f"the {cam} camera has no footage from {ws:%H:%M:%S} to {we:%H:%M:%S}")
     rear = coverage(t.camera_clips(other), ws, we) if other else []
     near = [p for p in trip_gps(t) if ws - dt.timedelta(seconds=3) <= p.time <= we + dt.timedelta(seconds=3)]
     pts = [p for p in near if ws <= p.time <= we]
@@ -4664,14 +4685,11 @@ def cmd_social(args) -> int:
 
         info(f"  putting it together ({human_dur(total)}, {frames} frames) ...")
         lst = td / "list.txt"
-        lst.write_text("ffconcat version 1.0\n" + "".join(f"file {concat_escape(pc.out)}\n" for pc in pieces))
+        lst.write_text("ffconcat version 1.0\n" + "".join(f"file {concat_escape(pc.out)}\n" for pc in pieces), encoding="utf-8")
         inputs = ["-f", "concat", "-safe", "0", "-i", str(lst), "-f", "rawvideo", "-pix_fmt", "rgba",
                   "-s", f"{SOC_W}x{SOC_H}", "-framerate", str(SOC_FPS), "-i", "-"]
         audio = ["-an"]
-        if args.music:
-            music = Path(args.music).expanduser()
-            if not music.exists():
-                die(f"music file not found: {music}")
+        if music:
             inputs += ["-stream_loop", "-1", "-i", str(music)]
             audio = ["-map", "2:a:0", "-af", f"afade=t=in:d=1,afade=t=out:st={max(0.0, total - 3):.2f}:d=3",
                      "-c:a", "aac", "-b:a", "192k"]
@@ -4863,7 +4881,9 @@ def render_trails(shot: TrailShot, out_dir: Path, stem: str, title: Optional[str
     done = lead + shot.secs
     t = shot.time
     sub = f"{t.day} {t:%b %Y} \u00b7 {t:%H:%M}"
-    still, tall, wide = (out_dir / f"{stem}{ext}" for ext in (".jpg", "_vertical.mp4", "_horizontal.mp4"))
+    finals = [out_dir / f"{stem}{ext}" for ext in (".jpg", "_vertical.mp4", "_horizontal.mp4")]
+    # made under hidden names and renamed once all three are done, so a failed run leaves no broken files
+    still, tall, wide = (p.with_name(f".{p.name}.partial{p.suffix}") for p in finals)
     fade = f"format=rgba,fade=t=in:st={done:.2f}:d=0.6:alpha=1"
     graph = (
         f"[0:v]crop={sw}:{usable}:0:0,scale={TRAIL_W}:{ph},{TRAIL_LOOK},format=gbrp,setpts=PTS-STARTPTS,"
@@ -4894,7 +4914,12 @@ def render_trails(shot: TrailShot, out_dir: Path, stem: str, title: Optional[str
         for hw in ([hwaccel_args(), []] if hwaccel_args() else [[]]):
             ok, err = run_ffmpeg(hw + tail)
             if ok and all(p.exists() for p in (still, tall, wide)):
-                return [still, tall, wide]
+                for p, final in zip((still, tall, wide), finals):
+                    os.replace(p, final)
+                return finals
+    for p in (still, tall, wide):
+        if p.exists():
+            p.unlink()
     warn(f"couldn't make the light trails at {fmt_time(t)}: {err.strip()[:300]}")
     return []
 
@@ -4931,7 +4956,11 @@ def cmd_trails(args) -> int:
         driving = [c for t in drives for c in t.clips]
         lo = parse_when(args.start, driving) if args.start else None
         hi = parse_when(args.end, driving) if args.end else None
+        if lo and hi and hi <= lo:
+            die("--to must be after --from")
         hide = dt.timedelta(minutes=max(0.0, args.hide_ends))
+        if (lo or hi) and hide:
+            info(f"Leaving out the first and last {args.hide_ends:g} min of each drive (--hide-ends 0 to keep them)")
         found: List[TrailShot] = []
         for t in drives:
             ws = max([t.start + hide] + ([lo] if lo else []))
@@ -5058,11 +5087,11 @@ def cmd_remember(args) -> int:
             info(f"Drive {t.index}: {t.label()} is already in memory: {folder}")
             continue
         sheets_dir.mkdir(parents=True, exist_ok=True)
-        pts = trip_gps(t)
+        pts = trip_gps(t) or gps_for_window(clips, t.start, t.end)
         by_sec = {}
         for p in pts:
             by_sec.setdefault(p.time.replace(microsecond=0), p)
-        with open(folder / "track.csv", "w", newline="") as f:
+        with open(folder / "track.csv", "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["time", "lat", "lon", "speed_kmh"])
             for s, p in sorted(by_sec.items()):
@@ -5107,7 +5136,7 @@ def read_memory(mem: Path) -> List[dict]:
             continue
         track: Dict[str, dict] = {}
         if (notes.parent / "track.csv").exists():
-            with open(notes.parent / "track.csv", newline="") as f:
+            with open(notes.parent / "track.csv", newline="", encoding="utf-8") as f:
                 track = {row["time"]: row for row in csv.DictReader(f)}
         sheets = sorted((notes.parent / "sheets").glob("*.jpg"))
         in_comment = False
@@ -5166,6 +5195,24 @@ def cmd_recall(args) -> int:
 
 
 # --------------------------------------------------------------------------- CLI
+
+def above_zero(text: str) -> float:
+    """argparse type for seconds and lengths: 0 or less would loop forever or divide by zero."""
+    try:
+        v = float(text)
+    except ValueError:
+        v = 0.0
+    if not 0 < v < math.inf:
+        raise argparse.ArgumentTypeError(f"needs a number above 0, not {text}")
+    return v
+
+
+def count_above_zero(text: str) -> int:
+    """argparse type for counts and sizes in pixels."""
+    if not text.isdigit() or int(text) == 0:
+        raise argparse.ArgumentTypeError(f"needs a whole number above 0, not {text}")
+    return int(text)
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dashcam.py", description="Toolkit for dashcam footage (dashcam-toolkit).")
@@ -5269,12 +5316,12 @@ def build_parser() -> argparse.ArgumentParser:
     paths_arg(sp)
     sp.add_argument("--from", dest="start", help='start time, e.g. "2026-11-19 16:58" (default: start of the footage)')
     sp.add_argument("--to", dest="end", help="end time (default: end of the footage)")
-    sp.add_argument("--every", type=float, help="seconds between frames (default: chosen so each drive fits on a few sheets)")
+    sp.add_argument("--every", type=above_zero, help="seconds between frames (default: chosen so each drive fits on a few sheets)")
     sp.add_argument("--camera", default="auto", choices=["auto", "front", "rear", "interior", "unknown"],
                     help="which camera (default: front, or the only one)")
-    sp.add_argument("--cols", type=int, default=4, help="frames across (default 4)")
-    sp.add_argument("--rows", type=int, default=4, help="frames down (default 4)")
-    sp.add_argument("--tile-width", type=int, default=384, help="width of each frame in pixels (default 384)")
+    sp.add_argument("--cols", type=count_above_zero, default=4, help="frames across (default 4)")
+    sp.add_argument("--rows", type=count_above_zero, default=4, help="frames down (default 4)")
+    sp.add_argument("--tile-width", type=count_above_zero, default=384, help="width of each frame in pixels (default 384)")
     sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
     sp.add_argument("--json", action="store_true", help="print the sheets and their frame times as JSON")
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/sheets)")
@@ -5305,7 +5352,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--drive", type=int, nargs="+", help="only these drives (numbers from: trips --list)")
     sp.add_argument("--from", dest="start", help='start time, e.g. "2026-11-19 16:58" (default: start of the footage)')
     sp.add_argument("--to", dest="end", help="end time (default: end of the footage)")
-    sp.add_argument("--length", type=float, default=120, help="length of the film in seconds (default 120)")
+    sp.add_argument("--length", type=above_zero, default=120, help="length of the film in seconds (default 120)")
     sp.add_argument("--keep", action="append", metavar="TIME[+SECONDS]",
                     help='play this moment in real time, e.g. "16:59:10+20" (20 s; default 15). Repeat for more')
     sp.add_argument("--title", help='title card text (default "Road trip" or "Drive")')
@@ -5327,7 +5374,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--to", dest="end", help="end time (default: end of the drive)")
     sp.add_argument("--hide-ends", type=float, metavar="MIN",
                     help="leave out the first and last MIN minutes of the drive (where you live, for example)")
-    sp.add_argument("--length", type=float, default=45, help="length of the video in seconds (default 45)")
+    sp.add_argument("--length", type=above_zero, default=45, help="length of the video in seconds (default 45)")
     sp.add_argument("--keep", action="append", metavar="TIME[+SECONDS]",
                     help='play this moment in real time, e.g. "16:59:10+10" (default 15 s). Repeat for more')
     sp.add_argument("--title", help='title at the top (default "Drive")')
@@ -5347,8 +5394,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--at", action="append", metavar="TIME",
                     help='make them at this moment, e.g. "2026-11-23 01:01:30" (default: try every stop and a moment '
                          'each minute of driving, and keep the best). Repeat for more')
-    sp.add_argument("--count", type=int, default=3, help="how many to make when picking them (default 3)")
-    sp.add_argument("--seconds", type=float,
+    sp.add_argument("--count", type=count_above_zero, default=3, help="how many to make when picking them (default 3)")
+    sp.add_argument("--seconds", type=above_zero,
                     help="how long the trails build up (default 8 s standing still, 5 s moving)")
     sp.add_argument("--title", help='a title on the finished picture, e.g. "Sea Link" (the date and time are always '
                                      'shown)')
@@ -5368,7 +5415,7 @@ def build_parser() -> argparse.ArgumentParser:
                                          "what was seen (to search later with recall)")
     paths_arg(sp)
     sp.add_argument("--memory", default=str(MEMORY_DIR), help=f"where road memory lives (default {MEMORY_DIR})")
-    sp.add_argument("--every", type=float, default=10, help="seconds between frames (default 10)")
+    sp.add_argument("--every", type=above_zero, default=10, help="seconds between frames (default 10)")
     sp.add_argument("--drive", type=int, nargs="+", help="only these drives (numbers from: trips --list --all-kinds)")
     sp.add_argument("--camera", default="auto", choices=["auto", "front", "rear", "interior", "unknown"],
                     help="which camera (default: front, or the only one)")

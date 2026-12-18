@@ -157,6 +157,14 @@ class TestParsing(unittest.TestCase):
         p = Path("/card") / rel
         return dashcam.parse_clip(p, Path("/card"))
 
+    def test_same_names_are_kept_apart(self):
+        from types import SimpleNamespace
+        group = [SimpleNamespace(path=Path(f"/card/{folder}/{name}"), camera=cam)
+                 for folder, name, cam in (("Front", "0001.MP4", "front"), ("Rear", "0001.MP4", "rear"),
+                                           ("Rear", "0002.MP4", "rear"))]
+        self.assertEqual([dashcam.copy_name(c, group) for c in group],
+                         ["front_0001.MP4", "rear_0001.MP4", "0002.MP4"])
+
     def test_70mai(self):
         c = self.parse("Normal/Front/NO20261119-165401-000825F.MP4")
         self.assertEqual((c.profile, c.kind, c.camera), ("70mai", "normal", "front"))
@@ -464,8 +472,17 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(sorted(stream_types(f)), ["audio", "video"])
         self.assertAlmostEqual(duration(f), 6, delta=0.5)
 
+    def test_bad_numbers_are_refused(self):
+        for args in (("sheet", "--every", "-1"), ("sheet", "--cols", "0"), ("remember", "--every", "0"),
+                     ("film", "--length", "0"), ("trails", "--count", "2.5")):
+            r = run(args[0], self.card, *args[1:], check=False)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertIn("above 0", r.stderr)
+
     def test_import(self):
         lib = self.out("library")
+        run("import", self.card, lib, "--dry-run")
+        self.assertFalse(lib.exists())                              # a dry run doesn't even make the folder
         r = run("import", self.card, lib)
         self.assertIn("10 copied", r.stdout)
         self.assertTrue((lib / "2026-11-10" / "events" / "EV20261110-101349-000278F.MP4").exists())
@@ -669,6 +686,12 @@ class TestCommands(unittest.TestCase):
         r = run("remember", self.card, "--memory", mem, "--every", "2")
         self.assertIn("already in memory", r.stdout)
         self.assertEqual(notes.read_text(), before)                 # notes are never overwritten
+
+    def test_remember_rear_camera_uses_the_front_gps(self):
+        mem = self.out("memory-rear")
+        run("remember", self.card, "--memory", mem, "--every", "2", "--camera", "rear")
+        rows = list(csv.DictReader((mem / "2026-11-19_16-54" / "track.csv").read_text().splitlines()))
+        self.assertEqual((rows[0]["time"], rows[0]["speed_kmh"]), ("2026-11-19 16:54:01", "36"))
 
     def test_health(self):
         card = self.tmp / "health-card"
