@@ -3,7 +3,7 @@
 import datetime as dt
 from collections import Counter, defaultdict
 
-from . import card_logs, solar, trip_route
+from . import card_logs, gps, motion, solar, trip_route
 
 
 def intervals(clips, lo, hi):
@@ -19,7 +19,7 @@ def intervals(clips, lo, hi):
     return merged
 
 
-def log_distance(dc, db, scoped, args, routes):
+def log_distance(db, scoped, args, routes):
     """Read whole recorded dates, or just the selected drive windows. Never bridge lost fixes."""
     windows = []
     dates = set()
@@ -35,7 +35,7 @@ def log_distance(dc, db, scoped, args, routes):
     distance = 0
     for lo, hi in windows or [(args.lo, args.hi)]:
         days = sorted(day for day in dates if lo.date() <= day <= hi.date())
-        for track in card_logs.tracks(dc, db, days, lo, hi):
+        for track in card_logs.tracks(db, days, lo, hi):
             pts = track.p
             start, end = pts[0].time, pts[-1].time
             if start == end:
@@ -47,7 +47,7 @@ def log_distance(dc, db, scoped, args, routes):
             route = []
             stride = max(1, len(pts) // 700)
             for i, point in enumerate(pts):
-                if i and not trip_route.connected(dc, pts[i - 1], point):
+                if i and not trip_route.connected(pts[i - 1], point):
                     routes.append(route)
                     route = []
                 if not route or i % stride == 0 or i == len(pts) - 1:
@@ -57,7 +57,7 @@ def log_distance(dc, db, scoped, args, routes):
     return logged, distance
 
 
-def recap(dc, db, drives, frames, args):
+def recap(db, drives, frames, args):
     tz = solar.zone(args.tz)
     days, hours, places, months = Counter(), Counter(), Counter(), Counter()
     light, speed, solar_days = Counter(), Counter(), {"sunrise": set(), "sunset": set()}
@@ -76,7 +76,7 @@ def recap(dc, db, drives, frames, args):
             scoped.append((d, spans))
     if not scoped:
         raise ValueError("no recorded drives in this range")
-    logged, card_km = log_distance(dc, db, scoped, args, routes)
+    logged, card_km = log_distance(db, scoped, args, routes)
     for d, spans in scoped:
         trip = d["trip"]
         seconds = sum((b - a).total_seconds() for a, b in spans)
@@ -114,7 +114,7 @@ def recap(dc, db, drives, frames, args):
             if i:
                 a = pts[i - 1]
                 elapsed = (p.time - a.time).total_seconds()
-                step = dc.haversine_km(a, p)
+                step = gps.haversine_km(a, p)
                 if 0 < elapsed <= 2 and step * 3600 / elapsed <= 300:
                     km += step
                     if not (previous_in_log and in_log):
@@ -150,7 +150,7 @@ def recap(dc, db, drives, frames, args):
         if route:
             routes.append(route)
         places.update(cells)
-        for event in dc.find_manoeuvres(pts)[0]:
+        for event in motion.find_manoeuvres(pts)[0]:
             harsh[event.kind] += 1
         clip_km += km
         rows.append(

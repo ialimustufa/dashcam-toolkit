@@ -6,7 +6,7 @@ from collections import defaultdict
 from itertools import groupby
 from pathlib import Path
 
-from . import archive, trip_route
+from . import archive, common, gps, trip_route
 
 
 def discover(paths, video_exts):
@@ -45,12 +45,12 @@ def save(db, points):
         )
 
 
-def remember(dc, db, paths):
+def remember(db, paths):
     if not paths:
         return
     first, last = db.execute("SELECT (SELECT min(time) FROM gps),(SELECT max(time) FROM gps)").fetchone()
     if not first:
-        dc.warn("No embedded GPS to verify the card log. Skipping it.")
+        common.warn("No embedded GPS to verify the card log. Skipping it.")
         return
     lo = dt.datetime.fromisoformat(first).replace(hour=0, minute=0, second=0, microsecond=0)
     hi = dt.datetime.fromisoformat(last).replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(
@@ -63,11 +63,11 @@ def remember(dc, db, paths):
                 "SELECT 1 FROM verified_logs WHERE path=? AND signature=?", (str(path), sig)
             ).fetchone():
                 continue
-            samples = trip_route.read_log(dc, path, lo, hi)
+            samples = trip_route.read_log(path, lo, hi)
             if archive.signature(path) != sig:
                 raise ValueError("file changed while reading")
         except (OSError, ValueError, csv.Error) as exc:
-            dc.warn(f"Skipping GPS log {path.name}. {exc}")
+            common.warn(f"Skipping GPS log {path.name}. {exc}")
             continue
         by_day = defaultdict(list)
         for p in samples:
@@ -79,12 +79,12 @@ def remember(dc, db, paths):
                 (str(day), str(day + dt.timedelta(days=1))),
             )
             reference = (
-                dc.GpsPoint(dt.datetime.fromisoformat(t).replace(microsecond=0), y, x, v, 0, 0)
+                gps.GpsPoint(dt.datetime.fromisoformat(t).replace(microsecond=0), y, x, v, 0, 0)
                 for t, y, x, v in rows
             )
-            points = trip_route.usable(dc, fixes)
+            points = trip_route.usable(fixes)
             try:
-                trip_route.verify(dc, points, reference)
+                trip_route.verify(points, reference)
             except ValueError:
                 continue
             save(db, points)
@@ -93,10 +93,10 @@ def remember(dc, db, paths):
             with db:
                 db.execute("INSERT OR REPLACE INTO verified_logs VALUES(?,?)", (str(path), sig))
         else:
-            dc.warn(f"Skipping GPS log {path.name}. No day matched the moving camera track.")
+            common.warn(f"Skipping GPS log {path.name}. No day matched the moving camera track.")
 
 
-def tracks(dc, db, dates, lo, hi):
+def tracks(db, dates, lo, hi):
     """Yield a day at a time so annual recaps need no second copy of the full GPS history."""
     for day in dates:
         start = dt.datetime.combine(day, dt.time())
@@ -104,6 +104,6 @@ def tracks(dc, db, dates, lo, hi):
             "SELECT time,lat,lon,speed FROM card_gps WHERE time>=? AND time<? ORDER BY time,seq",
             (str(max(lo, start)), str(min(hi, start + dt.timedelta(days=1)))),
         )
-        points = [dc.GpsPoint(dt.datetime.fromisoformat(t), y, x, v, 0, 0) for t, y, x, v in rows]
+        points = [gps.GpsPoint(dt.datetime.fromisoformat(t), y, x, v, 0, 0) for t, y, x, v in rows]
         if len(points) >= 2:
-            yield trip_route.card_track(dc, points)
+            yield trip_route.card_track(points)

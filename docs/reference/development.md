@@ -4,15 +4,47 @@ The repository: [github.com/ialimustufa/dashcam-toolkit](https://github.com/iali
 
 ```text
 SKILL.md                  instructions the AI agent follows
-scripts/dashcam.py        CLI entry point and media tools
-scripts/dashcam_core/     archive, search, solar calculations, gallery and creative exports
+scripts/dashcam.py        executable entry point
+scripts/dashcam_core/     media engine, archive, creative exports and CLI
+  cameras/                camera profiles, discovery and adapter registry
+  jobs.py                 local background workers and checkpoints
 references/               details the agent reads when needed
 tests/test_dashcam.py     end-to-end tests
 tests/test_archive.py     archive, privacy, solar and rendering tests
+tests/test_engine.py      independent library imports and package assets
+tests/test_cameras.py     adapter registration and GPS decoding
+tests/test_jobs.py        background exports, cancellation and resumption
 install.sh                the one-line installer
 docs/, mkdocs.yml         this site
 TODO.md                   roadmap
 ```
+
+## Engine boundaries
+
+`app.py` combines command registrations and turns application errors into exit codes. The entry script sets the process signal handler. Camera discovery, GPS, editing and rendering can be imported directly with `scripts/` on the Python import path.
+
+```python
+from pathlib import Path
+from dashcam_core import cameras, gps, trips
+
+clips, broken = cameras.scan([Path("footage")])
+for drive in trips.group_trips(clips, gap_min=5):
+    points = trips.trip_gps(drive)
+    if points:
+        print(drive.label(), round(gps.track_distance_km(points), 1), "km")
+```
+
+| Area | Modules |
+| --- | --- |
+| Footage discovery and metadata | `cameras/`, `ffmpeg.py` |
+| Drive analysis | `gps.py`, `motion.py`, `trips.py`, `health.py` |
+| Lossless editing and metadata | `editing.py`, `joining.py`, `telemetry.py`, `privacy.py` |
+| Media graphics | `drawing.py`, `gauges.py`, `maps.py`, `studio.py` |
+| Recording archive | `archive.py`, `card_logs.py`, `memory.py`, `vision.py` |
+| Export workflows | `library.py`, `exports.py`, `trip_memory.py`, `trip_films.py` |
+| Background execution | `jobs.py`, `pipeline.py` |
+
+New export commands should reserve the destination once with `jobs.destination`, report milestones through `jobs.progress` and wrap reusable files in `jobs.stage`. Use `jobs.workspace` for intermediate files that must survive a restart. Register safe worker commands in `jobs.COMMANDS`. Check the [jobs guide](../guides/jobs.md) for lifecycle and storage details.
 
 ## Tests
 

@@ -6,7 +6,7 @@ import re
 import struct
 from pathlib import Path
 
-from . import solar, vision
+from . import gps, solar, vision
 
 IGNORE = {
     "a",
@@ -133,7 +133,7 @@ def enrich(drives, args):
                 seen_day.add(f["time"].date())
 
 
-def select(dc, frames, args):
+def select(frames, args):
     results = []
     for f in frames:
         if not args.lo <= f["time"] < args.hi or (args.drive and f["drive"] not in args.drive):
@@ -143,9 +143,9 @@ def select(dc, frames, args):
         if args.near:
             if f["lat"] is None:
                 continue
-            p = dc.GpsPoint(f["time"], f["lat"], f["lon"], 0, 0, 0)
-            q = dc.GpsPoint(f["time"], *args.near, 0, 0, 0)
-            if dc.haversine_km(p, q) > args.radius:
+            p = gps.GpsPoint(f["time"], f["lat"], f["lon"], 0, 0, 0)
+            q = gps.GpsPoint(f["time"], *args.near, 0, 0, 0)
+            if gps.haversine_km(p, q) > args.radius:
                 continue
         if args.collection and args.collection not in f["collections"]:
             continue
@@ -157,19 +157,19 @@ def select(dc, frames, args):
             continue
         if args.hide_ends and f.get("margin", 0) < args.hide_ends * 60:
             continue
-        if args.share and any(in_zone(dc, f, z) for z in args.hide_zone):
+        if args.share and any(in_zone(f, z) for z in args.hide_zone):
             continue
         results.append(f)
     return results
 
 
-def in_zone(dc, f, zone):
+def in_zone(f, zone):
     if f["lat"] is None:
         return True
     lat, lon, radius = zone
     return (
-        dc.haversine_km(
-            dc.GpsPoint(f["time"], f["lat"], f["lon"], 0, 0, 0), dc.GpsPoint(f["time"], lat, lon, 0, 0, 0)
+        gps.haversine_km(
+            gps.GpsPoint(f["time"], f["lat"], f["lon"], 0, 0, 0), gps.GpsPoint(f["time"], lat, lon, 0, 0, 0)
         )
         <= radius
     )
@@ -201,7 +201,9 @@ def search(db, frames, args, deep):
         wanted = {f["id"]: f for f in frames}
         frames = []
         unpack = struct.Struct(f"<{len(ref)}f").unpack
-        for fid, vector in db.execute("SELECT frame,vector FROM embeddings WHERE model=?", (deep.model_id,)):
+        for fid, vector in db.execute(
+            "SELECT frame,vector FROM embeddings WHERE model=?", (deep.model_id,)
+        ):
             if fid in wanted:
                 f = wanted[fid]
                 f["similarity"] = round(sum(a * b for a, b in zip(ref, unpack(vector))), 4)

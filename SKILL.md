@@ -1,6 +1,6 @@
 ---
 name: dashcam-toolkit
-description: Work with dashcam footage on an SD card or in a folder, including 70mai, Viofo, BlackVue and Nextbase. Use for dash cam and car camera requests, verified imports, card health, joining clips, GPS tracks, GPX, speed subtitles, drive logs, map replays, finding an incident by sight, detecting near misses, cutting moments, emergency clips and evidence packs for insurance or police. For “make a trip memory” or “remember this trip”, create a scenic photo album, widescreen film and vertical dashboard video with gauges together. Make road-trip films, vertical videos, light trails, living postcards, sunset atlases and Dashcam Wrapped recaps. Use Road Memory to index footage and search drives, photos, notes and locations. Remove audio, GPS and metadata before sharing.
+description: Work with dashcam footage on an SD card or in a folder, including 70mai, Viofo, BlackVue and Nextbase. Use for dash cam and car camera requests, verified imports, card health, joining clips, GPS tracks, GPX, speed subtitles, drive logs, map replays, finding an incident by sight, detecting near misses, cutting moments, emergency clips and evidence packs for insurance or police. For “make a trip memory” or “remember this trip”, create a scenic photo album, widescreen film and vertical dashboard video with gauges together. Make road-trip films, vertical videos, light trails, living postcards, sunset atlases and Dashcam Wrapped recaps. Run, monitor, cancel and resume background exports. Use Road Memory to index footage and search drives, photos, notes and locations. Remove audio, GPS and metadata before sharing.
 metadata:
   compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). Optional recognition uses additional local tools.
 ---
@@ -69,6 +69,7 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 | A vertical video of a drive for Instagram Reels, YouTube Shorts or TikTok | `social FOLDER --drive N` (45 s by default; see "Vertical video" below) |
 | Light trails: night traffic as a long-exposure photo and a short video, for posting | `trails FOLDER` (see "Light trails" below) |
 | Make a trip memory, remember this trip, create a travel keepsake | `trip-memory` with reviewed scenes and both films by default. Follow [Trip memories](references/trip-memory.md). |
+| Run an export in the background or monitor it | `jobs submit COMMAND ...`, then `jobs status ID` |
 | Keep a searchable Road Memory | `index FOLDER`, then `ask WORDS --gallery` |
 | Recap a year or month, or request Wrapped | `wrapped --year YYYY --stories --reel` |
 | Make a print or a looping postcard | `postcard --style palette --living` |
@@ -165,6 +166,12 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 - **`--at TIME`** makes one at a moment you choose (repeat for more), for example one found on a contact sheet. `--seconds` sets how long the trails build (default 8 s standing still, 5 s moving).
 - **Only lights build up**, so lit car paint doesn't smear. The lens bulge is eased, the picture graded a little, and the camera's stamp cropped off. When picking, it leaves out the first and last 3 minutes of each drive (`--hide-ends`), where people live and park.
 - Show the user the photos and let them choose. Before they post one, mention readable number plates of nearby cars (at stops especially) and whether the place gives away where they live or work. It's re-encoded (H.264), so not for evidence.
+
+## Background jobs
+
+For large exports or indexing runs, use `python3 "$DASHCAM" jobs --memory DIR --json submit COMMAND ...`. Use the same jobs directory for `list`, `status ID`, `cancel ID`, `resume ID` and `retry ID`. Omit `--memory DIR` for the default archive. Keep imports, privacy operations and evidence packs in the foreground.
+
+Report the job number and check status until completion unless asked only to start it. A queued job has no finished output yet. On a failure check the attempt log. Use `resume` for unchanged inputs to reuse verified steps, or `retry` for a fresh export after changing inputs. Cancellation stops the running command and its encoders. Logs and intermediate files can contain sensitive footage and locations. Keep them private.
 
 ## Trip memories
 

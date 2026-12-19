@@ -22,7 +22,9 @@ def describe(rgb, w=96, h=54):
         for x in range(0, w, w // 4):
             box = [pixels[j * w + i] for j in range(y, y + h // 3, 2) for i in range(x, x + w // 4, 2)]
             signature.extend(round(sum(c) / len(c)) for c in zip(*box))
-    symmetry = sum(abs(light[i * w + j] - light[i * w + w - 1 - j]) for i in range(h) for j in range(w // 2))
+    symmetry = sum(
+        abs(light[i * w + j] - light[i * w + w - 1 - j]) for i in range(h) for j in range(w // 2)
+    )
     symmetry = max(0, 1 - symmetry / (len(light) * 40))
     score = (
         25 * min(edges / 12, 1)

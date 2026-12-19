@@ -10,7 +10,6 @@ No real footage is needed.
 import csv
 import datetime as dt
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -26,10 +25,23 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "dashcam.py"
 
-spec = importlib.util.spec_from_file_location("dashcam", SCRIPT)
-dashcam = importlib.util.module_from_spec(spec)
-sys.modules["dashcam"] = dashcam      # dataclasses need the module registered
-spec.loader.exec_module(dashcam)
+sys.path.insert(0, str(SCRIPT.parent))
+from dashcam_core import (
+    app,
+    cameras,
+    common,
+    copying,
+    drawing,
+    ffmpeg,
+    film,
+    gps,
+    health,
+    importer,
+    motion,
+    privacy,
+    telemetry,
+    trails,
+)
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 FPS = 10
@@ -157,14 +169,14 @@ def make_card(root, with_gps=True):
 class TestParsing(unittest.TestCase):
     def parse(self, rel):
         p = Path("/card") / rel
-        return dashcam.parse_clip(p)
+        return cameras.parse_clip(p)
 
     def test_cut_short_mp4_has_no_gps(self):
         tmp = Path(tempfile.mkdtemp(prefix="dashcam-damaged-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         f = tmp / "NO20261119-165401-000825F.MP4"
         f.write_bytes(b"\0\0\0\x01moov\0\0\0")       # size 1 = a 64-bit size follows, but only 3 bytes do
-        self.assertIsNone(dashcam.read_gps(dashcam.parse_clip(f)))
+        self.assertIsNone(gps.read_gps(cameras.parse_clip(f)))
 
     def test_same_names_are_kept_apart(self):
         from types import SimpleNamespace
@@ -172,7 +184,7 @@ class TestParsing(unittest.TestCase):
                  for folder, name, cam in (("Front", "0001.MP4", "front"), ("Rear", "0001.MP4", "rear"),
                                            ("Rear", "0002.MP4", "rear"), ("CH1", "0003.MP4", "unknown"),
                                            ("CH2", "0003.MP4", "unknown"))]
-        self.assertEqual([dashcam.copy_name(c, group) for c in group],
+        self.assertEqual([copying.copy_name(c, group) for c in group],
                          ["front_0001.MP4", "rear_0001.MP4", "0002.MP4", "unknown_0003.MP4", "unknown_0003-2.MP4"])
 
     def test_70mai(self):
@@ -199,8 +211,8 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(c.name_time, dt.datetime(2026, 11, 19, 16, 54, 1))
 
     def test_nmea_conversion(self):
-        self.assertAlmostEqual(dashcam._nmea_to_deg(513004200), 51.5007, places=5)
-        self.assertAlmostEqual(dashcam._nmea_to_deg(-747600), -0.1246, places=5)
+        self.assertAlmostEqual(gps._nmea_to_deg(513004200), 51.5007, places=5)
+        self.assertAlmostEqual(gps._nmea_to_deg(-747600), -0.1246, places=5)
 
 
 def track(speeds, headings=None, start=dt.datetime(2026, 11, 19, 16, 0, 0), gap_after=None):
@@ -208,27 +220,27 @@ def track(speeds, headings=None, start=dt.datetime(2026, 11, 19, 16, 0, 0), gap_
     pts, t = [], start
     headings = headings or [90] * len(speeds)
     for k, (v, h) in enumerate(zip(speeds, headings)):
-        pts.append(dashcam.GpsPoint(t, 51.5007, -0.1246 + k * 0.0001, float(v), float(h), 10.0))
+        pts.append(gps.GpsPoint(t, 51.5007, -0.1246 + k * 0.0001, float(v), float(h), 10.0))
         t += dt.timedelta(seconds=11 if gap_after == k else 1)
     return pts
 
 
 class TestDrawing(unittest.TestCase):
     def test_text_and_shapes(self):
-        cv = dashcam.Canvas(200, 60, (0, 0, 0, 0))
-        self.assertGreater(dashcam.draw_text(cv, 10, 45, "Drive 42", 36, (255, 255, 255, 255), bold=True), 60)
+        cv = drawing.Canvas(200, 60, (0, 0, 0, 0))
+        self.assertGreater(drawing.draw_text(cv, 10, 45, "Drive 42", 36, (255, 255, 255, 255), bold=True), 60)
         alphas = cv.px[3::4]
         self.assertGreater(sum(1 for a in alphas if a == 255), 150)
-        if dashcam.get_font(True):                  # a TrueType font gives smooth edges
+        if drawing.get_font(True):                  # a TrueType font gives smooth edges
             self.assertTrue(any(0 < a < 255 for a in alphas))
-        cv = dashcam.Canvas(40, 40, (0, 0, 0))
-        dashcam.fill_path(cv, dashcam.ring(20, 20, 12, 4), (255, 255, 255))
+        cv = drawing.Canvas(40, 40, (0, 0, 0))
+        drawing.fill_path(cv, drawing.ring(20, 20, 12, 4), (255, 255, 255))
         self.assertEqual(cv.px[(20 * 40 + 20) * 3], 0)          # the hole in the middle
         self.assertEqual(cv.px[(20 * 40 + 32) * 3], 255)        # on the ring
 
     def test_track_with_a_gap(self):
         pts = track([50] * 6, gap_after=2)                       # 3 points, 11 s without GPS, 3 more
-        tr = dashcam.Track(pts, pts[0].time)
+        tr = motion.Track(pts, pts[0].time)
         self.assertTrue(tr.at(1.5)[6])
         self.assertAlmostEqual(tr.at(1.5)[2], 50)
         self.assertFalse(tr.at(7)[6])                            # in the gap: a position, but no GPS
@@ -238,7 +250,7 @@ class TestDrawing(unittest.TestCase):
 
 class TestNearMiss(unittest.TestCase):
     def find(self, *args, **kw):
-        return dashcam.find_manoeuvres(track(*args, **kw))[0]
+        return motion.find_manoeuvres(track(*args, **kw))[0]
 
     def test_hard_braking(self):
         found = self.find([50] * 5 + [50, 35, 20, 5, 0] + [0] * 3)
@@ -284,17 +296,17 @@ class TestTelemetry(unittest.TestCase):
         # 2 s from 16:00:00, then 2 s from 16:00:03 (a later clip joined straight after it)
         timeline = [(0.0, t0, 2.0), (2.0, t0 + dt.timedelta(seconds=3), 2.0)]
         note = [(t0 + dt.timedelta(seconds=3), t0 + dt.timedelta(seconds=3), "Hard braking")]
-        srt = dashcam.telemetry_srt(timeline, pts, note)
+        srt = telemetry.telemetry_srt(timeline, pts, note)
         cues = srt.strip().split("\n\n")
         self.assertEqual(len(cues), 4)
         self.assertEqual(cues[0].splitlines()[1:3], ["00:00:00,000 --> 00:00:01,000", "16:00:00   10 km/h   90° E"])
         self.assertEqual(cues[2].splitlines()[1:4], ["00:00:02,000 --> 00:00:03,000", "Hard braking",
                                                     "16:00:03   40 km/h   90° E"])
-        self.assertEqual(dashcam.srt_time(3725.5), "01:02:05,500")
+        self.assertEqual(telemetry.srt_time(3725.5), "01:02:05,500")
 
     def test_compass_and_font(self):
-        self.assertEqual([dashcam.compass(h) for h in (0, 44, 90, 200, 350)], ["N", "NE", "E", "S", "N"])
-        for ch, rows in dashcam.FONT_5X7.items():
+        self.assertEqual([telemetry.compass(h) for h in (0, 44, 90, 200, 350)], ["N", "NE", "E", "S", "N"])
+        for ch, rows in drawing.FONT_5X7.items():
             self.assertEqual(len(rows), 7, ch)
             self.assertTrue(all(0 <= r < 32 for r in rows), ch)
 
@@ -302,24 +314,24 @@ class TestTelemetry(unittest.TestCase):
 class TestFilmAndHealthHelpers(unittest.TestCase):
     def test_frame_crop_leaves_out_the_stamp(self):
         # 4:3 front camera into 16:9: full width, the bottom tenth (stamp) and some sky left out
-        self.assertEqual(dashcam.frame_filter(2592, 1944, 1920, 1080, False), "crop=2592:1458:0:291,scale=1920:1080")
+        self.assertEqual(ffmpeg.frame_filter(2592, 1944, 1920, 1080, False), "crop=2592:1458:0:291,scale=1920:1080")
         # 16:9 rear camera: a slight zoom so the stamp is still left out
-        self.assertEqual(dashcam.frame_filter(1920, 1080, 1920, 1080, False), "crop=1728:972:96:0,scale=1920:1080")
-        self.assertEqual(dashcam.frame_filter(1920, 1080, 1920, 1080, True), "scale=1920:1080")
+        self.assertEqual(ffmpeg.frame_filter(1920, 1080, 1920, 1080, False), "crop=1728:972:96:0,scale=1920:1080")
+        self.assertEqual(ffmpeg.frame_filter(1920, 1080, 1920, 1080, True), "scale=1920:1080")
 
     def test_long_stops_are_found(self):
         pts = track([30] * 5 + [0] * 70 + [30] * 5)
-        stops = dashcam.long_stops(pts, 60)
+        stops = film.long_stops(pts, 60)
         t0 = pts[0].time
         self.assertEqual(stops, [(t0 + dt.timedelta(seconds=8), t0 + dt.timedelta(seconds=71))])
-        self.assertEqual(dashcam.long_stops(track([30] * 5 + [0] * 30 + [30] * 5), 60), [])
+        self.assertEqual(film.long_stops(track([30] * 5 + [0] * 30 + [30] * 5), 60), [])
 
     def test_subtract_and_title_text(self):
         t = dt.datetime(2026, 1, 1, 12, 0, 0)
         m = lambda s: t + dt.timedelta(seconds=s)
-        self.assertEqual(dashcam.subtract([(m(0), m(100))], (m(40), m(60))), [(m(0), m(40)), (m(60), m(100))])
-        self.assertEqual(dashcam.subtract([(m(0), m(100))], (m(-5), m(10))), [(m(10), m(100))])
-        self.assertEqual(dashcam.drawable("Ali's trip \u2014 Goa! \u2600"), "Ali's trip Goa!")
+        self.assertEqual(common.subtract([(m(0), m(100))], (m(40), m(60))), [(m(0), m(40)), (m(60), m(100))])
+        self.assertEqual(common.subtract([(m(0), m(100))], (m(-5), m(10))), [(m(10), m(100))])
+        self.assertEqual(drawing.drawable("Ali's trip \u2014 Goa! \u2600"), "Ali's trip Goa!")
 
 
 class TestBackupSummary(unittest.TestCase):
@@ -327,7 +339,7 @@ class TestBackupSummary(unittest.TestCase):
 
     def clip(self, day, hour, minutes, camera="front", kind="normal"):
         start = dt.datetime(2026, 12, day, hour)
-        return dashcam.Clip(Path("unused"), start, camera, kind, "generic", _start=start,
+        return cameras.Clip(Path("unused"), start, camera, kind, "generic", _start=start,
                             _probe={"format": {"duration": minutes * 60}})
 
     def test_multiple_cameras_and_calendar_days(self):
@@ -336,9 +348,9 @@ class TestBackupSummary(unittest.TestCase):
         later = self.clip(3, 11, 60)
         clips = [front, rear, later, self.clip(4, 8, 120, kind="parking"),
                  self.clip(6, 10, 1, kind="event")]
-        rates = dashcam.recording_rates([(front, 24e9), (rear, 8e9), (later, 12e9)])
+        rates = health.recording_rates([(front, 24e9), (rear, 8e9), (later, 12e9)])
         self.assertEqual(rates, {"front": 12e9, "rear": 4e9})
-        summary = dashcam.backup_summary(clips, 256e9, sum(rates.values()), self.today)
+        summary = importer.backup_summary(clips, 256e9, sum(rates.values()), self.today)
         self.assertIn("256 GB at 16.0 GB/h", summary)
         self.assertIn("15.5 hours", summary)
         self.assertIn("1 h 00 min over 3 calendar days", summary)
@@ -351,37 +363,37 @@ class TestBackupSummary(unittest.TestCase):
                                         (240, "every day", "2026-12-30"),
                                         (540, "every 7 h 45 min", "2026-12-29")]:
             with self.subTest(minutes=minutes):
-                summary = dashcam.backup_summary([self.clip(3, 8, minutes)], 256e9, 16e9, self.today)
+                summary = importer.backup_summary([self.clip(3, 8, minutes)], 256e9, 16e9, self.today)
                 self.assertIn(interval, summary)
                 self.assertIn("Next backup: " + date, summary)
 
     def test_clock_and_missing_inputs(self):
-        unknown = dashcam.backup_summary([self.clip(1, 9, 30)], None, 16e9, self.today)
+        unknown = importer.backup_summary([self.clip(1, 9, 30)], None, 16e9, self.today)
         self.assertIn("--card-size", unknown)
-        self.assertIn("normal recordings", dashcam.backup_summary([], 256e9, 0, self.today))
-        future = dashcam.backup_summary([self.clip(31, 8, 30)], 256e9, 16e9, self.today)
+        self.assertIn("normal recordings", importer.backup_summary([], 256e9, 0, self.today))
+        future = importer.backup_summary([self.clip(31, 8, 30)], 256e9, 16e9, self.today)
         self.assertIn("clock", future)
         self.assertNotIn("2027-", future)
 
     def test_only_detect_card_at_volume_root(self):
         root = Path.cwd().resolve()
-        with patch.object(dashcam, "card_volume", return_value=root), \
+        with patch.object(health, "card_volume", return_value=root), \
                 patch.object(shutil, "disk_usage") as usage:
             usage.return_value.total = 128e9
-            self.assertEqual(dashcam.card_space(root, None, root_only=True)[1], 128e9)
-            self.assertIsNone(dashcam.card_space(root / "copy", None, root_only=True)[1])
-            self.assertEqual(dashcam.card_space(root, 256, root_only=True)[1], 256e9)
+            self.assertEqual(health.card_space(root, None, root_only=True)[1], 128e9)
+            self.assertIsNone(health.card_space(root / "copy", None, root_only=True)[1])
+            self.assertEqual(health.card_space(root, 256, root_only=True)[1], 256e9)
             usage.side_effect = OSError("card disconnected")
-            self.assertIsNone(dashcam.card_space(root, None, root_only=True)[1])
+            self.assertIsNone(health.card_space(root, None, root_only=True)[1])
 
 
 class TestTrailsHelpers(unittest.TestCase):
     def test_trail_candidates(self):
         pts = track([40] * 70 + [0] * 20 + [40] * 70)           # driving, a 20 s stop, driving
         t0 = pts[0].time
-        clip = dashcam.Clip(path=Path("NO.MP4"), name_time=t0, camera="front", kind="normal", profile="70mai",
+        clip = cameras.Clip(path=Path("NO.MP4"), name_time=t0, camera="front", kind="normal", profile="70mai",
                             _probe={"format": {"duration": "160"}, "streams": [{"codec_type": "video"}]}, _start=t0)
-        shots = dashcam.trail_candidates(pts, [clip], None)
+        shots = trails.trail_candidates(pts, [clip], None)
         # the stop (from 3 s in, 8 s long); one moving moment a minute (5 s), each with 1.5 s of footage before it
         self.assertEqual(sorted((s.t0, s.secs, s.stopped) for s in shots),
                          [(2, 5, False), (62, 5, False), (73, 8, True), (122, 5, False)])
@@ -403,15 +415,15 @@ class TestCommands(unittest.TestCase):
         return p
 
     def test_gps_decoder(self):
-        clips, _ = dashcam.scan([self.card / "Normal" / "Front"], quiet=True)
-        pts = dashcam.read_gps(clips[0])
+        clips, _ = cameras.scan([self.card / "Normal" / "Front"], quiet=True)
+        pts = gps.read_gps(clips[0])
         self.assertEqual(len(pts), CLIP_SECONDS)
         self.assertAlmostEqual(pts[0].lat, 51.5007, places=4)
         self.assertAlmostEqual(pts[0].lon, -0.1246, places=4)
         self.assertEqual((pts[0].speed_kmh, pts[0].heading, pts[0].alt_m), (36, 90, 12))
         self.assertEqual(pts[1].time - pts[0].time, dt.timedelta(seconds=1))
-        rear, _ = dashcam.scan([self.card / "Normal" / "Back"], quiet=True)
-        self.assertIsNone(dashcam.read_gps(rear[0]))
+        rear, _ = cameras.scan([self.card / "Normal" / "Back"], quiet=True)
+        self.assertIsNone(gps.read_gps(rear[0]))
 
     def test_scan(self):
         r = run("scan", self.card)
@@ -497,8 +509,8 @@ class TestCommands(unittest.TestCase):
         src = self.card / "Events" / "Front" / f.name
         self.assertEqual(stream_types(f), ["video"])
         self.assertEqual(video_packet_hashes(f), video_packet_hashes(src))
-        clip = dashcam.parse_clip(f)
-        self.assertIsNone(dashcam.read_gps(clip))
+        clip = cameras.parse_clip(f)
+        self.assertIsNone(gps.read_gps(clip))
         # --replace on a throwaway copy
         work = self.tmp / "replace"
         shutil.rmtree(work, ignore_errors=True)
@@ -530,10 +542,10 @@ class TestCommands(unittest.TestCase):
             started.append(name)
             return False, "encoder stopped"
 
-        with patch.object(dashcam, "info") as log, patch.object(dashcam, "warn"), \
-                patch.object(dashcam, "has_encoder", return_value=False), \
-                patch.object(dashcam, "run_ffmpeg", side_effect=encode):
-            self.assertEqual(dashcam.main(args), 1)
+        with patch.object(privacy, "info") as log, patch.object(privacy, "warn"), \
+                patch.object(privacy, "has_encoder", return_value=False), \
+                patch.object(privacy, "run_ffmpeg", side_effect=encode):
+            self.assertEqual(app.main(args), 1)
         self.assertCountEqual(started, [p.name for p in (self.card / "Events").rglob("*.MP4")])
 
     def test_blur_progress_is_reported_during_encoding(self):
@@ -545,11 +557,11 @@ class TestCommands(unittest.TestCase):
             yield "out_time_us=6000000\n"
             yield "out_time_us=10000000\n"
 
-        with patch.object(dashcam, "info") as log, patch.object(subprocess, "Popen") as popen:
+        with patch.object(ffmpeg, "info") as log, patch.object(subprocess, "Popen") as popen:
             proc = popen.return_value.__enter__.return_value
             proc.stdout = progress()
             proc.returncode = 0
-            self.assertEqual(dashcam.run_ffmpeg([], progress_duration=10), (True, ""))
+            self.assertEqual(ffmpeg.run_ffmpeg([], progress_duration=10), (True, ""))
             self.assertIn("-progress", popen.call_args.args[0])
             self.assertEqual([c.args[0].strip() for c in log.call_args_list], ["12% encoded", "60% encoded"])
 
@@ -582,7 +594,7 @@ class TestCommands(unittest.TestCase):
         (abandoned / src.name).write_bytes(b"half an export")
         # A running export holds its lock, so another run must leave its folder alone.
         with open(busy / ".lock", "rb") as held:
-            dashcam.lock_copy(held)
+            copying.lock_copy(held)
             self.assertIn("removed interrupted export", run("privacy", src, "--out", out).stdout)
         self.assertFalse(abandoned.exists())
         self.assertTrue(busy.exists())
@@ -604,9 +616,9 @@ class TestCommands(unittest.TestCase):
         out = self.out("private-failure")
         run("privacy", src, "--keep-audio", "--out", out)
         previous = (out / src.name).read_bytes()
-        with patch.object(dashcam, "run_ffmpeg", return_value=(False, "encoder stopped")):
+        with patch.object(privacy, "run_ffmpeg", return_value=(False, "encoder stopped")):
             with self.assertRaisesRegex(ValueError, "encoder stopped"):
-                dashcam.make_private(dashcam.parse_clip(src), out / src.name, out, False, None)
+                privacy.make_private(cameras.parse_clip(src), out / src.name, out, False, None)
         self.assertEqual((out / src.name).read_bytes(), previous)
         self.assertIn("1 skipped", run("privacy", src, "--keep-audio", "--out", out).stdout)
 
@@ -678,6 +690,7 @@ class TestCommands(unittest.TestCase):
         worker = """
 import os, runpy, signal, sys
 sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))  # Match a real script launch under runpy.
 os.fsync = lambda fd: os.kill(os.getpid(), signal.SIGTERM)
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
@@ -697,19 +710,19 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import dashcam
+from dashcam_core import copying
 def pause(path):
     print(path, flush=True)
     sys.stdin.read()
-dashcam.sha256_file = pause
-dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
+copying.sha256_file = pause
+copying.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
 """
         with subprocess.Popen([sys.executable, "-c", worker, str(SCRIPT.parent), str(src), str(dst)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
             try:
                 partial = Path(proc.stdout.readline().strip())
                 self.assertTrue(partial.name.startswith(".dashcam-copy-"))
-                dashcam.cleanup_copies(dst.parent)
+                copying.cleanup_copies(dst.parent)
                 self.assertTrue(partial.is_file())
             finally:
                 proc.kill()
@@ -728,7 +741,7 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
         lib = self.out("growing-library")
         src = self.out("growing-card") / "NO20261119-165401-000825F.MP4"
         make_clip(src)
-        real = dashcam.verified_copy
+        real = copying.verified_copy
 
         def copy_then_grow(a, b, **kw):
             result = real(a, b, **kw)
@@ -736,9 +749,9 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
                 f.write(b"more footage")
             return result
 
-        with patch.object(dashcam, "verified_copy", side_effect=copy_then_grow), \
-                patch.object(dashcam, "warn") as warning, patch.object(dashcam, "info") as log:
-            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib), "--move"]), 1)
+        with patch.object(importer, "verified_copy", side_effect=copy_then_grow), \
+                patch.object(importer, "warn") as warning, patch.object(importer, "info") as log:
+            self.assertEqual(app.main(["import", str(src.parent), str(lib), "--move"]), 1)
         self.assertNotIn("Next backup", str(log.call_args_list))
         self.assertIn("changed while it was being copied", warning.call_args.args[0])
         self.assertTrue(src.read_bytes().endswith(b"more footage"))
@@ -755,9 +768,9 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
         self.assertIn("adding missing checksum", run("import", src.parent, lib).stdout)
         self.assert_checksums(sums.parent)
         # Once it's listed, a repeat import reads neither file.
-        with patch.object(dashcam, "sha256_file", side_effect=AssertionError("unexpected full read")), \
-                patch.object(dashcam, "info"):
-            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib)]), 0)
+        with patch.object(importer, "sha256_file", side_effect=AssertionError("unexpected full read")), \
+                patch.object(importer, "info"):
+            self.assertEqual(app.main(["import", str(src.parent), str(lib)]), 0)
 
     def test_import_move_refuses_same_file(self):
         lib = self.out("import-self")
@@ -776,12 +789,12 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
         run("import", src.parent, lib)
         dst = lib / "2026-11-19" / src.name
         args = ["import", str(src.parent), str(lib)]
-        with patch.object(dashcam, "sha256_file", side_effect=AssertionError("unexpected full read")), \
-                patch.object(dashcam, "append_checksums", side_effect=AssertionError("unexpected write")), \
-                patch.object(dashcam, "info") as log:
-            self.assertEqual(dashcam.main(args + ["--dry-run"]), 0)
+        with patch.object(importer, "sha256_file", side_effect=AssertionError("unexpected full read")), \
+                patch.object(importer, "append_checksums", side_effect=AssertionError("unexpected write")), \
+                patch.object(importer, "info") as log:
+            self.assertEqual(app.main(args + ["--dry-run"]), 0)
             self.assertTrue(log.call_args_list[0].args[0].startswith("Scanning"))
-            self.assertEqual(dashcam.main(args), 0)
+            self.assertEqual(app.main(args), 0)
         # A changed timestamp alone should not create a duplicate.
         st = src.stat()
         os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
@@ -789,9 +802,9 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
         self.assertIn("checking SHA-256", result.stdout)
         self.assertIn("0 copied, 1 already there", result.stdout)
         shutil.copystat(dst, src)
-        with patch.object(dashcam, "sha256_file", wraps=dashcam.sha256_file) as hashed, \
-                patch.object(dashcam, "info"):
-            self.assertEqual(dashcam.main(args + ["--move"]), 0)
+        with patch.object(importer, "sha256_file", wraps=copying.sha256_file) as hashed, \
+                patch.object(importer, "info"):
+            self.assertEqual(app.main(args + ["--move"]), 0)
             self.assertCountEqual([call.args[0] for call in hashed.call_args_list], [src, dst])
         self.assertFalse(src.exists())
         self.assert_checksums(dst.parent)
@@ -825,9 +838,9 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
             if message.startswith("Importing "):
                 dst.write_bytes(b"changed after verification")
 
-        with patch.object(dashcam, "info", side_effect=change_library_after_comparison), \
-                patch.object(dashcam, "warn") as warning:
-            self.assertEqual(dashcam.main(["import", str(src.parent), str(lib), "--move"]), 1)
+        with patch.object(importer, "info", side_effect=change_library_after_comparison), \
+                patch.object(importer, "warn") as warning:
+            self.assertEqual(app.main(["import", str(src.parent), str(lib), "--move"]), 1)
             self.assertIn("changed during import", warning.call_args.args[0])
         self.assertTrue(src.exists())
 
@@ -946,7 +959,7 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
             streams = ffprobe_json(out / v["name"])["streams"]
             self.assertEqual([s["codec_type"] for s in streams], ["video"])     # no audio, no GPS subtitles
             self.assertEqual(streams[0]["codec_name"], "h264")
-            self.assertAlmostEqual(dashcam.media_duration(out / v["name"]), 7, delta=0.3)
+            self.assertAlmostEqual(ffmpeg.media_duration(out / v["name"]), 7, delta=0.3)
 
     def test_replay_hides_the_ends_of_a_drive(self):
         out = self.out("replay-hide")

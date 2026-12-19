@@ -55,7 +55,10 @@ class Deep:
         text = ""
         if self.ocr:
             p = subprocess.run(
-                ["tesseract", "stdin", "stdout", "--psm", "11"], input=jpeg, check=False, capture_output=True
+                ["tesseract", "stdin", "stdout", "--psm", "11"],
+                input=jpeg,
+                check=False,
+                capture_output=True,
             )
             if p.returncode:
                 raise ValueError(p.stderr.decode(errors="replace")[-300:])

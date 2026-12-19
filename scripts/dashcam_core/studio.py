@@ -8,6 +8,7 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+from . import common, drawing, ffmpeg
 from .archive import preview
 
 STYLES = (
@@ -39,10 +40,10 @@ def color(hexcode):
     return tuple(bytes.fromhex(hexcode[1:]))
 
 
-def label(dc, cv, x, y, text, size, ink, width, bold=False, anchor="l"):
+def label(cv, x, y, text, size, ink, width, bold=False, anchor="l"):
     text = str(text)
-    size = min(size, size * width / max(dc.measure(text, size, bold), 1))
-    dc.draw_text(cv, x, y, text, size, ink, bold, anchor)
+    size = min(size, size * width / max(drawing.measure(text, size, bold), 1))
+    drawing.draw_text(cv, x, y, text, size, ink, bold, anchor)
 
 
 def palette_strip(cv, colors, x, y, w, h):
@@ -149,14 +150,14 @@ def save(cv, path):
             raise ValueError(p.stderr.decode(errors="replace")[-300:])
 
 
-def card(dc, db, selected, style, size, title, caption, share, route):
+def card(db, selected, style, size, title, caption, share, route):
     w, h = size
     f = selected[0]
     dark = style in ("cinematic", "editorial", "monochrome", "coordinates")
     paper, ink = (INK, PAPER) if dark else (PAPER, INK)
     if style == "retro":
         paper, ink = (245, 225, 185), (85, 53, 36)
-    cv = dc.Canvas(w, h, paper)
+    cv = drawing.Canvas(w, h, paper)
     m = round(min(w, h) * 0.044)
     footer = int(min(w, h) * (0.245 if style == "polaroid" else 0.19))
     border = 0 if style in ("minimal", "editorial", "cinematic", "coordinates") else m
@@ -185,18 +186,18 @@ def card(dc, db, selected, style, size, title, caption, share, route):
         line = "   /   ".join(item["time"].strftime("%d %b %Y").upper() for item in selected)
     if style == "minimal":
         cv.rect(m, h - 3 * m, w - 2 * m, 2 * m, paper)
-        label(dc, cv, w // 2, h - 1.7 * m, title, 0.84 * m, ink, w - 3 * m, True, "m")
+        label(cv, w // 2, h - 1.7 * m, title, 0.84 * m, ink, w - 3 * m, True, "m")
     elif style == "polaroid":
-        label(dc, cv, w // 2, h - footer * 0.51, title, 1.6 * m, ink, w - 2 * m, False, "m")
-        label(dc, cv, w // 2, h - footer * 0.24, line, 0.56 * m, ink, w - 2 * m, True, "m")
+        label(cv, w // 2, h - footer * 0.51, title, 1.6 * m, ink, w - 2 * m, False, "m")
+        label(cv, w // 2, h - footer * 0.24, line, 0.56 * m, ink, w - 2 * m, True, "m")
     else:
         side = w * 0.30
         if style == "editorial":
-            label(dc, cv, m, top * 0.77, title, top * 0.82, ink, w - 2 * m, True)
-            label(dc, cv, m, h - footer * 0.43, line, m * 0.85, ink, w - side - m * 2, True)
+            label(cv, m, top * 0.77, title, top * 0.82, ink, w - 2 * m, True)
+            label(cv, m, h - footer * 0.43, line, m * 0.85, ink, w - side - m * 2, True)
         else:
-            label(dc, cv, m, h - footer * 0.48, title, 1.45 * m, ink, w - side - m * 2, True)
-            label(dc, cv, m, h - footer * 0.21, line, m * 0.55, ink, w - side - m * 2, True)
+            label(cv, m, h - footer * 0.48, title, 1.45 * m, ink, w - side - m * 2, True)
+            label(cv, m, h - footer * 0.21, line, m * 0.55, ink, w - side - m * 2, True)
         if style == "explorer" and route and not share:
             path_plot(cv, [route], (w - side, h - footer * 0.82, side - m, footer * 0.64), ink)
         elif style == "palette":
@@ -214,12 +215,6 @@ def card(dc, db, selected, style, size, title, caption, share, route):
             cv.rect(w - m * 4, h - footer // 2 + m // 4, m * 3, max(2, m // 10), paper)
             cv.rect(w - m * 4, h - footer // 2 + m // 2, m * 3, max(2, m // 10), paper)
     return cv, (border, top, cw, ch)
-
-
-def ff(args):
-    p = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y"] + args, check=False, capture_output=True)
-    if p.returncode:
-        raise ValueError(p.stderr.decode(errors="replace")[-500:])
 
 
 ENC = [
@@ -246,7 +241,7 @@ def living(f, still, box, style, out):
         f"[1:v]crop=iw:trunc(ih*0.88/2)*2:0:0,{fit(w, h, style)},fps=24,split[a][b];"
         f"[b]reverse[r];[a][r]concat=n=2:v=1:a=0[v];[0:v][v]overlay={x}:{y}:shortest=1"
     )
-    ff(
+    ffmpeg.encode(
         [
             "-loop",
             "1",
@@ -311,13 +306,13 @@ def photo_pairs(frames, style):
     return partner
 
 
-def poster(dc, db, frames, stats, title, path, size=(1800, 2400)):
+def poster(db, frames, stats, title, path, size=(1800, 2400)):
     w, h = size
     m = int(w * 0.065)
-    cv = dc.Canvas(w, h, INK)
-    label(dc, cv, m, m * 1.32, "DASHCAM    /    WRAPPED", m * 0.34, PAPER, w - 2 * m, True)
+    cv = drawing.Canvas(w, h, INK)
+    label(cv, m, m * 1.32, "DASHCAM    /    WRAPPED", m * 0.34, PAPER, w - 2 * m, True)
     cv.disc(w - m - m // 4, int(m * 1.14), m // 4, ORANGE)
-    label(dc, cv, m, h * 0.225, title, h * 0.108, PAPER, w - 2 * m, True)
+    label(cv, m, h * 0.225, title, h * 0.108, PAPER, w - 2 * m, True)
     top, sh = int(h * 0.27), int(h * 0.39)
     if frames:
         cv.paste(m, top, w - 2 * m, sh, photograph(db, frames[0], w - 2 * m, sh))
@@ -329,18 +324,18 @@ def poster(dc, db, frames, stats, title, path, size=(1800, 2400)):
     numbers = [
         (f"{stats['km']:,.1f}" if stats["km"] is not None else "N/A", "GPS EST. KM"),
         (str(stats["drives"]), "DRIVES"),
-        (dc.human_dur(stats["seconds"]), "RECORDED"),
+        (common.human_dur(stats["seconds"]), "RECORDED"),
     ]
     col = (w - 2 * m) // 3
     for i, (v, k) in enumerate(numbers):
-        label(dc, cv, m + i * col, h * 0.792, v, h * 0.055, PAPER, col * 0.9, True)
-        label(dc, cv, m + i * col, h * 0.825, k, h * 0.015, (182, 194, 188), col * 0.9, True)
+        label(cv, m + i * col, h * 0.792, v, h * 0.055, PAPER, col * 0.9, True)
+        label(cv, m + i * col, h * 0.825, k, h * 0.015, (182, 194, 188), col * 0.9, True)
     cv.rect(m, int(h * 0.864), w - 2 * m, 2, (78, 91, 90))
-    label(dc, cv, m, h * 0.936, stats["personality"], h * 0.041, (255, 135, 90), w - 2 * m, True)
+    label(cv, m, h * 0.936, stats["personality"], h * 0.041, (255, 135, 90), w - 2 * m, True)
     save(cv, path)
 
 
-def reel(dc, db, frames, out, portrait=True, cover=None, timelapse=False):
+def reel(db, frames, out, portrait=True, cover=None, timelapse=False):
     w, h = (1080, 1920) if portrait else (1920, 1080)
     with tempfile.TemporaryDirectory(dir=out.parent) as td:
         folder = Path(td)
@@ -361,11 +356,11 @@ def reel(dc, db, frames, out, portrait=True, cover=None, timelapse=False):
                     still = folder / "still.jpg"
                     still.write_bytes(preview(db, f))
                 source = ["-loop", "1", "-i", str(still)]
-            ff(source + ["-vf", vf, "-t", str(duration)] + ENC + [str(part)])
+            ffmpeg.encode(source + ["-vf", vf, "-t", str(duration)] + ENC + [str(part)])
             parts.append("file '" + part.name + "'")
         manifest = folder / "parts.txt"
         manifest.write_text("\n".join(parts) + "\n")
-        ff(
+        ffmpeg.encode(
             [
                 "-f",
                 "concat",
@@ -382,12 +377,12 @@ def reel(dc, db, frames, out, portrait=True, cover=None, timelapse=False):
         )
 
 
-def story_card(dc, db, f, stats, index, path):
+def story_card(db, f, stats, index, path):
     """A distinct chapter per phone slide, with copy grounded in the selected period."""
     light = stats["sunsets"]
     stories = [
-        ("TIME ON THE ROAD", dc.human_dur(stats["seconds"]), "of recorded journeys"),
-        ("THE LONG WAY", dc.human_dur(stats["longest_seconds"]), "on the longest recorded drive"),
+        ("TIME ON THE ROAD", common.human_dur(stats["seconds"]), "of recorded journeys"),
+        ("THE LONG WAY", common.human_dur(stats["longest_seconds"]), "on the longest recorded drive"),
         ("CALENDAR", str(stats["days"]), "days with footage"),
         ("IN A ROW", str(stats["streak"]), "consecutive days recorded"),
         ("RHYTHM", f"{stats['busiest_hour']:02d}:00", "the busiest recorded hour"),
@@ -406,19 +401,19 @@ def story_card(dc, db, f, stats, index, path):
                 "day with footage near sunset" if light == 1 else "days with footage near sunset",
             ),
         )
-        stories.insert(4, ("AT REST", dc.human_dur(stats["stopped_seconds"]), "stationary on GPS"))
+        stories.insert(4, ("AT REST", common.human_dur(stats["stopped_seconds"]), "stationary on GPS"))
     category, number, subtitle = stories[index % len(stories)]
     w, h = 1080, 1920
     paper, ink = (PAPER, INK) if index % 2 == 0 else (INK, PAPER)
-    cv = dc.Canvas(w, h, paper)
-    label(dc, cv, 74, 118, "DASHCAM   /   WRAPPED", 32, ink, 740, True)
-    label(dc, cv, w - 74, 118, f"{index + 1:02}", 42, ink, 180, True, "r")
+    cv = drawing.Canvas(w, h, paper)
+    label(cv, 74, 118, "DASHCAM   /   WRAPPED", 32, ink, 740, True)
+    label(cv, w - 74, 118, f"{index + 1:02}", 42, ink, 180, True, "r")
     cv.paste(0, 191, w, 972, photograph(db, f, w, 972))
     palette_strip(cv, f["palette"], 0, 1163, w, 24)
-    label(dc, cv, 74, 1322, category, 39, ink, 920, True)
-    label(dc, cv, 64, 1550, number, 202, ink, 940, True)
-    label(dc, cv, 74, 1640, subtitle, 53, ink, 940)
+    label(cv, 74, 1322, category, 39, ink, 920, True)
+    label(cv, 64, 1550, number, 202, ink, 940, True)
+    label(cv, 74, 1640, subtitle, 53, ink, 940)
     cv.rect(74, 1750, 932, 2, ink)
     cv.disc(94, 1825, 20, ORANGE)
-    label(dc, cv, 140, 1840, stats["personality"], 40, ink, 860, True)
+    label(cv, 140, 1840, stats["personality"], 40, ink, 860, True)
     save(cv, path)

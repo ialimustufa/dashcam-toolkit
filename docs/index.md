@@ -86,6 +86,14 @@ Whole drives with your speed on screen, the moment something happened (even if y
 
     [:octicons-arrow-right-24: Explore Road Memory](guides/road-memory.md)
 
+-   :material-progress-clock:{ .lg .middle } **Background jobs**
+
+    ---
+
+    Queue a film or a recap, follow its progress, and resume interrupted work from completed steps.
+
+    [:octicons-arrow-right-24: Manage exports](guides/jobs.md)
+
 </div>
 
 ## What it does

@@ -202,7 +202,7 @@ EOF
        && { [ ! -f "$src/LICENSE" ] || cp "$src/LICENSE" "$stage/"; } \
        && cp -R "$src/scripts" "$stage/scripts" \
        && { [ ! -d "$src/references" ] || cp -R "$src/references" "$stage/references"; } \
-       && rm -rf "$stage/scripts/__pycache__" "$stage/scripts/dashcam_core/__pycache__" \
+       && rm -rf "$stage/scripts/__pycache__" "$stage/scripts/dashcam_core/__pycache__" "$stage/scripts/dashcam_core/cameras/__pycache__" \
        && chmod +x "$stage/scripts/dashcam.py" \
        && rm -rf "$dest" \
        && mv "$stage" "$dest"; then

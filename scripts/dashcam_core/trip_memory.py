@@ -3,10 +3,19 @@
 import datetime as dt
 import json
 import math
-import tempfile
 from pathlib import Path
 
-from . import archive, card_logs, gallery, trip_films, trip_route, vision
+from . import (
+    archive,
+    card_logs,
+    common,
+    gallery,
+    jobs,
+    social,
+    trip_films,
+    trip_route,
+    vision,
+)
 
 
 def scenic(frames, limit):
@@ -65,7 +74,7 @@ def reviewed(frames, path):
     return result
 
 
-def plan(dc, drives, selected, lo, hi, td):
+def plan(drives, selected, lo, hi, td):
     """Keep each shot inside its source and requested time bounds. Match rear by wall clock."""
     clips, rear = {}, {}
     for d in drives:
@@ -108,7 +117,7 @@ def plan(dc, drives, selected, lo, hi, td):
             ),
             None,
         )
-        piece = dc.SocialPiece(
+        piece = social.SocialPiece(
             c,
             (start - c.start).total_seconds(),
             match,
@@ -122,7 +131,7 @@ def plan(dc, drives, selected, lo, hi, td):
     return shots
 
 
-def build(dc, db, a, drives, frames, out):
+def build(db, a, drives, frames, out):
     frames = [f for f in frames if f["camera"] != "interior"]
     index_frames = frames
     if a.collection:
@@ -138,21 +147,21 @@ def build(dc, db, a, drives, frames, out):
             "no suitable photos. Check the trip range, index more frames or supply reviewed --picks"
         )
     drives = [d for d in drives if not a.drive or d["trip"].index in a.drive]
-    track = trip_route.embedded(dc, drives, a.lo, a.hi)
+    track = trip_route.embedded(drives, a.lo, a.hi)
     route = track
     log_error = None
     if a.gps_log:
         try:
-            route = trip_route.card_log(dc, a.gps_log, a.lo, a.hi, track)
+            route = trip_route.card_log(a.gps_log, a.lo, a.hi, track)
             card_logs.save(db, route.p)
         except (OSError, ValueError) as exc:
             log_error = str(exc)
     title = a.title or "The road we took"
     dates = sorted({f["time"].strftime("%Y-%m-%d") for f in index_frames})
     date = " – ".join(dict.fromkeys([dates[0], dates[-1]]))
-    dc.ensure_output_dir(out)
+    common.ensure_output_dir(out)
     photos = out / "Scenic"
-    photos.mkdir()
+    photos.mkdir(exist_ok=True)
     data = {
         "title": title,
         "date": date,
@@ -166,20 +175,23 @@ def build(dc, db, a, drives, frames, out):
 
     def warn(message):
         data["warnings"].append(message)
-        dc.warn(message)
+        common.warn(message)
 
     if log_error:
         warn(f"Skipping card log. {log_error}")
-    for f in selected:
-        try:
-            jpg = vision.capsule(f) if f["path"] else archive.preview(db, f)
-        except ValueError:
-            jpg = archive.preview(db, f)
-            warn(f"Used a preview for {f['id']}")
-        if not jpg:
-            raise ValueError(f"No image available for {f['id']}")
-        name = f"Scenic/{len(data['scenes']) + 1:02}.jpg"
-        (out / name).write_bytes(jpg)
+    for i, f in enumerate(selected, 1):
+        jobs.progress(25 + 20 * i / len(selected), f"Scenic photo {i}/{len(selected)}")
+        name = f"Scenic/{i:02}.jpg"
+        with jobs.stage(f"scene-{i}-{f['id']}", out / name) as render:
+            if render:
+                try:
+                    jpg = vision.capsule(f) if f["path"] else archive.preview(db, f)
+                except ValueError:
+                    jpg = archive.preview(db, f)
+                    warn(f"Used a preview for {f['id']}")
+                if not jpg:
+                    raise ValueError(f"No image available for {f['id']}")
+                (out / name).write_bytes(jpg)
         data["scenes"].append(
             {
                 "id": f["id"],
@@ -194,9 +206,9 @@ def build(dc, db, a, drives, frames, out):
     if any(not f["path"] for f in selected):
         warn("Some originals are offline. Saved photos or previews are used for those scenes.")
     if not a.album_only:
-        with tempfile.TemporaryDirectory(dir=out) as temp:
+        with jobs.workspace(out, prefix=".trip-") as temp:
             td = Path(temp)
-            shots = plan(dc, drives, selected, a.lo, a.hi, td)
+            shots = plan(drives, selected, a.lo, a.hi, td)
             if not shots:
                 warn(
                     "No usable original clips for the selected shots. Reconnect footage to make both films."
@@ -207,10 +219,11 @@ def build(dc, db, a, drives, frames, out):
                 if any(not p.rear for p, _ in shots):
                     warn("Some shots have no matching rear view. Those play with one camera.")
                 try:
-                    for file in trip_films.render(dc, shots, track, route, title, date, td):
-                        file.replace(out / file.name)
+                    for file in trip_films.render(shots, track, route, title, date, td, out):
                         data["films"].append(file.name)
                 except (OSError, ValueError) as exc:
+                    if jobs.is_active():
+                        raise
                     warn(f"Film render incomplete. {exc}")
     payload = json.dumps(data, ensure_ascii=True, indent=2)
     (out / "memory.json").write_text(payload, encoding="utf-8")

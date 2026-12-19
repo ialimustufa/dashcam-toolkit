@@ -10,7 +10,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from . import vision
+from . import cameras, common, gps, jobs, trips, vision
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS libraries(path TEXT PRIMARY KEY, options TEXT);
@@ -73,15 +73,15 @@ def identity(c):
     return digest.hexdigest()[:24]
 
 
-def stored_clip(dc, row, path):
-    c = dc.Clip(Path(path), None, row["camera"], row["kind"], row["profile"])
+def stored_clip(row, path):
+    c = cameras.Clip(Path(path), None, row["camera"], row["kind"], row["profile"])
     c._probe = json.loads(row["metadata"])
     c._start = dt.datetime.fromisoformat(row["start"])
     c.time_source = row["source"]
     return c
 
 
-def index_clip(dc, db, path, seconds, deep, rebuild):
+def index_clip(db, path, seconds, deep, rebuild):
     sig = signature(path)
     row = db.execute(
         "SELECT c.* FROM clips c JOIN locations l ON c.id=l.clip WHERE l.path=? AND signature=?",
@@ -94,15 +94,15 @@ def index_clip(dc, db, path, seconds, deep, rebuild):
         and (not seconds or (0 < row["cadence"] <= seconds and (not deep or row["analysis"] == mode)))
     ):
         return row["id"], False
-    c = stored_clip(dc, row, path) if row and not rebuild else dc.parse_clip(path)
+    c = stored_clip(row, path) if row and not rebuild else cameras.parse_clip(path)
     if not c.ok:
         raise ValueError("not a readable video")
     cid = row["id"] if row and not rebuild else identity(c)
     old = db.execute("SELECT * FROM clips WHERE id=?", (cid,)).fetchone()
     if not old or rebuild:
-        dc._GPS_CACHE.pop(path, None)
-        points = dc.read_gps(c) or []
-        dc._GPS_CACHE.pop(path, None)
+        gps.clear_cache(path)
+        points = gps.read_gps(c) or []
+        gps.clear_cache(path)
         db.execute(
             """INSERT INTO clips VALUES(?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata, source=excluded.source,
@@ -165,7 +165,7 @@ def index_clip(dc, db, path, seconds, deep, rebuild):
     return cid, True
 
 
-def update(dc, db, paths, seconds=30, deep=None, rebuild=False, *, automatic=False):
+def update(db, paths, seconds=30, deep=None, rebuild=False, *, automatic=False):
     files = {}
     for root in paths:
         root = Path(root).expanduser().resolve()
@@ -178,7 +178,7 @@ def update(dc, db, paths, seconds=30, deep=None, rebuild=False, *, automatic=Fal
                 f"INSERT OR {action} INTO libraries VALUES(?,?)",
                 (str(root), json.dumps({"every": seconds, "deep": deep.key if deep else ""})),
             )
-        for path in dc.iter_videos(root):
+        for path in cameras.iter_videos(root):
             files[path.resolve()] = None
     if not files:
         raise ValueError("no videos to index")
@@ -187,12 +187,13 @@ def update(dc, db, paths, seconds=30, deep=None, rebuild=False, *, automatic=Fal
     started = time.monotonic()
     for i, path in enumerate(files, 1):
         if i == 1 or i % 10 == 0 or i == len(files):
+            jobs.progress((20 if automatic else 94) * (i - 1) / len(files), f"Indexing {i}/{len(files)}")
             eta = (time.monotonic() - started) * (len(files) - i + 1) / max(i - 1, 1)
-            progress = f" · about {dc.human_dur(eta)} left" if i > 1 else ""
+            progress = f" · about {common.human_dur(eta)} left" if i > 1 else ""
             print(f"Indexing {i}/{len(files)}  {path.name}{progress}", file=sys.stderr, flush=True)
         try:
             with db:
-                cid, fresh = index_clip(dc, db, path, seconds, deep, rebuild)
+                cid, fresh = index_clip(db, path, seconds, deep, rebuild)
                 db.execute("DELETE FROM jobs WHERE path=?", (str(path),))
             ids.add(cid)
             changed += fresh
@@ -200,7 +201,7 @@ def update(dc, db, paths, seconds=30, deep=None, rebuild=False, *, automatic=Fal
             with db:
                 db.execute("INSERT OR REPLACE INTO jobs VALUES(?,?,?)", (str(path), "failed", str(e)))
             failed += 1
-            dc.warn(f"{path.name}: {e}")
+            common.warn(f"{path.name}: {e}")
     return ids, {"processed": changed, "reused": len(files) - changed - failed, "failed": failed}
 
 
@@ -275,7 +276,7 @@ def instant(stamp):
     return dt.datetime.fromisoformat(stamp)
 
 
-def load(dc, db, ids=None, gap=5, *, full_track=False, bounds=None):
+def load(db, ids=None, gap=5, *, full_track=False, bounds=None):
     """Recompute drive boundaries from cheap catalog data. No video opens here."""
     sources, active = {}, {}
     for path, sig, cid in db.execute("SELECT path,signature,clip FROM locations"):
@@ -289,10 +290,10 @@ def load(dc, db, ids=None, gap=5, *, full_track=False, bounds=None):
         cid = row["id"]
         if ids is not None and cid not in ids:
             continue
-        c = stored_clip(dc, row, active.get(cid, sources.get(cid, cid)))
+        c = stored_clip(row, active.get(cid, sources.get(cid, cid)))
         clips.append(c)
         keys[id(c)] = cid
-    groups = dc.group_trips(clips, gap, ("normal", "event", "parking", "other"))
+    groups = trips.group_trips(clips, gap, ("normal", "event", "parking", "other"))
     albums = defaultdict(list)
     for name, fid in db.execute("SELECT name,frame FROM collections"):
         albums[fid].append(name)
@@ -306,14 +307,14 @@ def load(dc, db, ids=None, gap=5, *, full_track=False, bounds=None):
             continue
         points = {}
         frames = []
-        ordered = sorted(trip.clips, key=lambda c: (dc.CAMERA_ORDER.get(c.camera, 9), c.start))
+        ordered = sorted(trip.clips, key=lambda c: (cameras.CAMERA_ORDER.get(c.camera, 9), c.start))
         for c in ordered:
             cid = keys[id(c)]
             for t, lat, lon, speed, heading, alt in db.execute(
                 "SELECT time,lat,lon,speed,heading,altitude FROM gps WHERE clip=?", (cid,)
             ):
                 time = instant(t).replace(microsecond=0)
-                points.setdefault(time, dc.GpsPoint(time, lat, lon, speed, heading, alt))
+                points.setdefault(time, gps.GpsPoint(time, lat, lon, speed, heading, alt))
         for c in ordered:
             cid = keys[id(c)]
             for fid, offset, features, ocr, cached in db.execute(

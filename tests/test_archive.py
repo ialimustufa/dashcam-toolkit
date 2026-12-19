@@ -16,7 +16,6 @@ from test_dashcam import (
     HAVE_FFMPEG,
     SCRIPT,
     add_fake_70mai_gps,
-    dashcam,
     ffprobe_json,
     make_card,
     make_clip,
@@ -25,7 +24,18 @@ from test_dashcam import (
 )
 
 sys.path.insert(0, str(SCRIPT.parent))
-from dashcam_core import archive, memory, solar, studio, trip_memory, trip_route, vision
+from dashcam_core import (
+    archive,
+    ffmpeg,
+    gps,
+    memory,
+    motion,
+    solar,
+    studio,
+    trip_memory,
+    trip_route,
+    vision,
+)
 
 
 class TestSolar(unittest.TestCase):
@@ -142,12 +152,12 @@ class TestArchive(unittest.TestCase):
         self.assertIn("Reconnect", result["warnings"][-1])
 
     def test_repeat_and_resume_skip_decode(self):
-        with patch.object(dashcam, "probe", side_effect=AssertionError("cache miss")), patch.object(
+        with patch.object(ffmpeg, "probe", side_effect=AssertionError("cache miss")), patch.object(
             vision, "sample", side_effect=AssertionError("decoded again")
-        ), patch.object(dashcam, "read_gps", side_effect=AssertionError("GPS read again")):
+        ), patch.object(gps, "read_gps", side_effect=AssertionError("GPS read again")):
             db = archive.open_db(self.mem)
             try:
-                _, result = archive.update(dashcam, db, [self.card], 2)
+                _, result = archive.update(db, [self.card], 2)
                 self.assertEqual(result, {"processed": 0, "reused": 10, "failed": 0})
             finally:
                 db.close()
@@ -166,9 +176,9 @@ class TestArchive(unittest.TestCase):
                 return original(path, t, deep)
 
             with patch.object(vision, "sample", side_effect=fail), self.assertRaises(KeyboardInterrupt):
-                archive.update(dashcam, db, clips)
+                archive.update(db, clips)
             self.assertEqual(archive.stats(db)["clips"], 1)
-            _, summary = archive.update(dashcam, db, clips)
+            _, summary = archive.update(db, clips)
             self.assertEqual((summary["reused"], summary["processed"]), (1, 1))
         finally:
             db.close()
@@ -418,9 +428,9 @@ class TestArchive(unittest.TestCase):
             vector=lambda text: [1.0, 0.0],
         )
         try:
-            archive.update(dashcam, db, [src], 30, deep)
-            archive.update(dashcam, db, [src], 30, rebuild=True)
-            frames = archive.load(dashcam, db)[0]["frames"]
+            archive.update(db, [src], 30, deep)
+            archive.update(db, [src], 30, rebuild=True)
+            frames = archive.load(db)[0]["frames"]
             self.assertEqual(frames[0]["ocr"], "TOLL")
             options = SimpleNamespace(
                 words=["sign"],
@@ -475,13 +485,12 @@ class TestTripSelection(unittest.TestCase):
     def test_card_log_checked_against_clip_gps(self):
         base = dt.datetime(2026, 1, 1, 10)
         pts = [
-            dashcam.GpsPoint(base + dt.timedelta(seconds=i), 18, 73 + i * 0.0001, 40, 90, 0)
-            for i in range(15)
+            gps.GpsPoint(base + dt.timedelta(seconds=i), 18, 73 + i * 0.0001, 40, 90, 0) for i in range(15)
         ]
         bad = pts.copy()
-        bad[4] = dashcam.GpsPoint(pts[4].time, 18, 0, 0, 90, 0)
-        self.assertEqual(trip_route.usable(dashcam, bad), pts[:4] + pts[5:])
-        track = dashcam.Track(pts, base)
+        bad[4] = gps.GpsPoint(pts[4].time, 18, 0, 0, 90, 0)
+        self.assertEqual(trip_route.usable(bad), pts[:4] + pts[5:])
+        track = motion.Track(pts, base)
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "gps.txt"
 
@@ -494,12 +503,12 @@ class TestTripSelection(unittest.TestCase):
 
             write(18)
             end = base + dt.timedelta(seconds=12)
-            route = trip_route.card_log(dashcam, log, base, end, track)
+            route = trip_route.card_log(log, base, end, track)
             self.assertEqual(len(route.p), 12)
             self.assertAlmostEqual(route.km[-1], track.km[11])
             write(19)
             with self.assertRaises(ValueError):
-                trip_route.card_log(dashcam, log, base, end, track)
+                trip_route.card_log(log, base, end, track)
 
 
 class TestCameraSelection(unittest.TestCase):

@@ -19,6 +19,18 @@ dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, Ope
 
 **Documentation: [ialimustufa.github.io/dashcam-toolkit](https://ialimustufa.github.io/dashcam-toolkit/)**
 
+## New in 3.0
+
+Start a film or recap in the background, check progress and resume an interrupted export. Version 3 also separates the media engine from the command line and gives each camera profile its own naming, timing and GPS rules.
+
+```bash
+python3 scripts/dashcam.py jobs submit wrapped --year 2026 --stories --reel
+python3 scripts/dashcam.py jobs list
+python3 scripts/dashcam.py jobs status 1
+```
+
+Use the number returned by `submit`. [Background jobs](docs/guides/jobs.md) explains cancellation, progress, retries and which steps can be reused.
+
 ## Quick start
 
 **1. Install ffmpeg:**
@@ -262,11 +274,16 @@ If none is found, the skill goes to the shared `~/.agents/skills/` folder.
 
 ```text
 SKILL.md                  instructions the AI agent follows
-scripts/dashcam.py        CLI entry point and media tools
-scripts/dashcam_core/     archive, search, solar calculations, gallery and creative exports
+scripts/dashcam.py        executable entry point
+scripts/dashcam_core/     media engine, archive, creative exports and CLI
+  cameras/                camera profiles, discovery and adapter registry
+  jobs.py                 local background workers and checkpoints
 references/               command reference, evidence-pack guide, camera formats
 tests/test_dashcam.py     end-to-end tests on generated footage (no real footage needed)
 tests/test_archive.py     archive, privacy, solar and rendering tests
+tests/test_engine.py      independent library imports and package assets
+tests/test_cameras.py     adapter registration and GPS decoding
+tests/test_jobs.py        background exports, cancellation and resumption
 install.sh                one-line installer for 17 AI agents
 TODO.md                   roadmap
 docs/, mkdocs.yml         the documentation site

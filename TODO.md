@@ -1,6 +1,6 @@
 # Roadmap
 
-Version 2.0 adds a searchable Road Memory archive, trip albums and films, Dashcam Wrapped, postcards and solar galleries. These ideas remain open. Sample footage is welcome.
+Version 3.0 separates the media engine from the command line and adds camera adapters and resumable background exports. These ideas remain open. Sample footage is welcome.
 
 ## Next
 

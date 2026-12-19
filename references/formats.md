@@ -90,10 +90,25 @@ An unknown type code in a recognised name becomes kind `other`, so it's never mi
 
 ## Adding a camera
 
-1. Get one normal clip and one emergency clip from the camera, front and rear if it has both, along with the SD card's folder layout.
-2. **Naming:**
-   - Add a regex to `PROFILES` in `scripts/dashcam.py`, using the named groups `date`/`time` (or the Viofo/Nextbase-style `y`/`md`/`yymmdd`), `kind`, `seq` and `cam`.
-   - Add the brand's type codes to `KIND_CODES`.
-3. **Timing:** check the start time and any emergency pre-roll against the stamp, as described under Times.
-4. **GPS:** look for a `gps ` box (`atoms` listing) or `freeGPS` blocks (`grep -c freeGPS`). Decode one block and compare it with the stamp.
-5. **Tests:** add a parsing test to `tests/test_dashcam.py`.
+Start with a normal clip and an emergency clip, the camera's folder layout and both views if available. Compare the camera stamp with the time in each filename. Check whether the emergency time refers to the trigger or the start of the recording.
+
+Register a camera in `scripts/dashcam_core/cameras/profiles.py`. The following example recognises `H-20261119165401-Y.mp4` as an emergency recording from the rear camera.
+
+```python
+registry.register(
+    CameraAdapter(
+        name="example",
+        pattern=re.compile(r"(?P<kind>[LH])-(?P<stamp>\d{14})-(?P<cam>[XY])", re.I),
+        time_format="%Y%m%d%H%M%S",
+        kinds={"L": "normal", "H": "event"},
+        cameras={"X": "front", "Y": "rear"},
+        event_preroll=3.5,
+    )
+)
+```
+
+The pattern matches the whole filename without the extension. Use the required `stamp` group for the camera time and optional `kind`, `cam` and numerical `seq` groups. Leave out `kind` when a folder indicates the recording type. The adapter uses a zero pre-roll unless you supply a measured offset in seconds. For a different filename layout, override `CameraAdapter.match(path)` to return a `Clip` or `None`.
+
+A camera with its own GPS layout can supply `gps_decoder=read_track`. The callable receives a `Clip` and returns a chronological list of `GpsPoint` values in camera-local time or `None` for missing data. Import `GpsPoint` inside the function to avoid loading GPS code during camera registration. The default decoder checks for Novatek `freeGPS` blocks.
+
+Adapters run in registration order. The first match wins. The generic fallback runs last. Add representative filename and timing tests to `tests/test_cameras.py`, then run `scan FOLDER --clips` on your samples. Verify GPS coordinates and speed against the picture before relying on a new GPS format.

@@ -12,6 +12,18 @@ On Windows, use `py` instead of `python3`. Every command has `--help`, and `--ve
 
 **Exit code.** 0 means success; 1 means something failed (the reason is printed).
 
+## jobs
+
+```text
+jobs [--memory DIR] [--json] submit COMMAND [ARGS ...]
+jobs [--memory DIR] [--json] list
+jobs [--memory DIR] [--json] status|cancel|resume|retry ID
+```
+
+Run `index`, `wrapped`, `postcard`, `sunset`, `trip-memory`, `film`, `social`, `trails`, `trips`, `replay`, `moment`, `sheet` or `nearmiss` locally in the background. For example, `jobs --json submit film ~/Dashcam --length 60` returns a job ID. Check `jobs status ID` for progress, log and output location. A successful submission means the worker has been launched. Wait for `succeeded` to use the export.
+
+Use `cancel` to stop a running job, `resume` to reuse completed stages with unchanged inputs, and `retry` to start a new attempt from scratch. A cancelled or failed job can retain private intermediate media. Use the same jobs directory for each command. It defaults to `~/dashcam-memory/jobs/` and is separate from the exported files.
+
 ## doctor
 
 Check that Python 3.8+, `ffmpeg` and `ffprobe` are installed. Prints the install command for your system if not.
