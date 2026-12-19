@@ -1,56 +1,143 @@
-# Road memory
+# Road Memory 2.0
 
-Road memory keeps notes on what each drive passed, so you can search every drive you've ever made: *"when did I pass a yellow truck?"*, *"the night we went over the Sea Link"*, *"every toll plaza"*. Your AI agent writes the notes by looking at the footage; the tool keeps them, with the time, speed and place of each.
+Keep a searchable archive of your drives, make a postcard from one second of footage or turn a year of recordings into Dashcam Wrapped. Everything runs locally. The basic workflow needs Python 3.8+, FFmpeg and ffprobe.
 
-It matters because an SD card records over its oldest footage after a few hours of driving. The notes, the GPS track and the contact sheets stay in road memory after the footage is gone.
-
-!!! tip "Ask your agent"
-    *"Remember last night's drives"*, then later *"When did I pass a sleeper bus?"*
-
-## 1. Save the drives
+## Start with one folder
 
 ```bash
-python3 scripts/dashcam.py remember /Volumes/70MAI
+python3 scripts/dashcam.py index ~/Dashcam
+python3 scripts/dashcam.py ask --gallery --limit 60
+python3 scripts/dashcam.py postcard --style palette --best 3
+python3 scripts/dashcam.py sunset --atlas --tz Asia/Kolkata
+python3 scripts/dashcam.py wrapped --year 2026 --tz Asia/Kolkata
 ```
 
-For each drive, it makes a folder in `~/dashcam-memory/` (`--memory DIR` for elsewhere), named by the drive's date and time:
+Open the printed `index.html` in a browser. The page carries its own photos, charts and route drawing, so it also works offline. Click a point to see a photograph, filter the gallery by camera or tag, or play a slideshow. The private edition links to available footage.
 
-| File | |
+The catalog lives in `~/dashcam-memory/road.sqlite3`. Use `--memory DIR` on each command to keep different libraries separate. Exports go under `DIR/dashcam-output/` or to `--out DIR`. A nonempty destination gets a numbered sibling. Back up the database when the toolkit is idle. It contains private locations and photos. This is a fresh archive format and does not load old notes folders.
+
+## Trip memories
+
+Ask the skill to “make a trip memory” for an outing. It reviews the scenery and creates a private page with a photo slideshow, a widescreen film and a vertical dashboard film. The recording index stays separate so repeated stops stay out of the album.
+
+```bash
+python3 scripts/dashcam.py trip-memory --from 2026-11-19 --to 2026-11-19 --title "The lake road"
+```
+
+The standalone command uses visual similarity, speed and timing to shortlist photos. For editorial control, supply reviewed frame IDs with [`--picks`](../reference/cli.md#trip-memory). Both cuts aim for 45 seconds and run shorter on sparse trips. They use silent original footage. The dashboard pairs matching rear video with the front camera and derives the speed, G-force estimate, chart and route from GPS. No map service is needed.
+
+Keep the output folder together. Open `index.html` to switch films, browse or save photos, and search the recording index. Keep the card or library connected through rendering. A trip memory preserves selected moments and does not back up the original videos.
+
+## Keep up with new footage
+
+```bash
+python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --remember
+python3 scripts/dashcam.py index --status
+python3 scripts/dashcam.py index --resume
+python3 scripts/dashcam.py index --verify
+```
+
+The optional import step indexes the destination after copying succeeds. A dry run leaves the archive alone. You can also give `postcard`, `sunset` or `wrapped` a folder directly. The tool indexes the folder and restricts that export to its clips.
+
+| Index mode | What it keeps |
 |---|---|
-| `sheets/` | [Contact sheets](find-by-looking.md) of the front camera, a frame every 10 seconds (`--every`), each labelled with the time and speed. A 30-minute drive is about 12 sheets. |
-| `track.csv` | The GPS track: time, position and speed, once a second. |
-| `notes.md` | The notes. |
+| `--lite` | Clip metadata and available GPS. Enough for a statistical recap. |
+| Default | Adds a cropped 480-pixel-wide preview, palette and image measurements every 30 seconds per camera. |
+| `--deep` | Samples every 5 seconds at 960 pixels wide. |
+| `--every 10` | Sets a custom interval in seconds. Smaller intervals take more time and space. |
 
-Drives already in memory are skipped and notes are never overwritten, so run it every time you copy a card.
+Each completed clip is committed separately. After an interruption, `index --resume` scans registered sources again and skips completed work. `--verify` checks SQLite integrity and reports missing or changed sources. `--rebuild` refreshes derived data and retains notes and collections. `--cache-mb 500` trims replaceable previews, protecting collected and offline photos. The limit applies to previews alone.
 
-## 2. Write the notes
-
-The agent looks at each sheet and writes a line for each thing worth remembering, starting with the time under the frame:
-
-```markdown
-- 00:57:20 Coastal Road tunnel entrance, green arrow lane signs
-- 01:05:20 white Maruti Ertiga changing lanes on the Sea Link
-- 01:07:20 Sea Link toll plaza
-- 01:17:00 big white sleeper bus on the left
-```
-
-Vehicles, the road (tunnels, bridges, tolls, jams, roadworks), landmarks, place names on signs, the weather, people, animals and anything that happened. You can write and edit notes yourself too; it's a plain text file.
-
-## 3. Search
+## Find a moment and keep it
 
 ```bash
-python3 scripts/dashcam.py recall sleeper bus
+python3 scripts/dashcam.py ask "night without rain" --camera front
+python3 scripts/dashcam.py ask "over 60 km/h" --month 2026-11
+python3 scripts/dashcam.py ask --near 19.04,72.82 --radius 2 --gallery
+python3 scripts/dashcam.py ask --like favourite.jpg --limit 8
+python3 scripts/dashcam.py ask --on-this-day
+python3 scripts/dashcam.py ask --firsts --gallery
 ```
 
-```text
-1 note(s) match "sleeper bus" (62 notes from 1 drive(s) in /Users/you/dashcam-memory)
+Search checks words across notes, tags, camera, date, time of day, collections and any indexed text. It recognises a few synonyms, speed comparisons and exclusions. `--firsts` finds the earliest sampled visit to each approximate GPS cell. `--like` compares colour and composition. Search results describe sampled frames. A missing match says little about what happened between them.
 
-2026-11-23 01:17:00    55 km/h  big white sleeper bus on the left
-    https://maps.google.com/?q=...   sheet: /Users/you/dashcam-memory/2026-11-23_00-53/sheets/...
+Copy the ID printed next to a result into `FRAME_ID` below.
+
+```bash
+python3 scripts/dashcam.py ask --id FRAME_ID --note "Red bus at the toll plaza" --favorite --capsule
+python3 scripts/dashcam.py ask --id FRAME_ID --add-to "Coastal drives"
+python3 scripts/dashcam.py ask --id FRAME_ID --clip
+python3 scripts/dashcam.py ask "red bus" --save Buses
+python3 scripts/dashcam.py ask --saved Buses --gallery
+python3 scripts/dashcam.py postcard --collection "Coastal drives" --best 5
 ```
 
-A note matches when it has all the words, in any case. `recall` with no words lists every note, and `--json` gives them as data. If the footage is still on the card or in your library, cut the moment out with [moment](moment.md).
+A **capsule** keeps a full-resolution JPEG with the bottom strip cropped. A preview can still produce a smaller source image offline. If both are missing, only the searchable record remains. A muted clip uses up to six seconds on either side of the match and requires the video. Saved searches store the words, and indexing reports their match counts.
 
-## Privacy
+### Optional recognition
 
-Road memory stays on your computer. The notes say where you were and when, like the footage itself, so treat the folder the same way. The agent is told not to copy number plates or write down where you live.
+For visible signs, install [Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html) locally and use `index ~/Dashcam --ocr`. For semantic ranking, install PyTorch, Pillow and Transformers in the Python environment used by the CLI and supply a complete local [CLIP model and processor](https://huggingface.co/docs/transformers/model_doc/clip) with safetensors weights.
+
+```bash
+python3 scripts/dashcam.py index ~/Dashcam --deep --model ~/models/clip
+python3 scripts/dashcam.py ask "a suspension bridge in the rain" --model ~/models/clip --limit 8 --gallery
+```
+
+Use the same model directory for both steps. Supply the original recognition options when resuming. The toolkit never downloads weights. Without recognition, add notes for objects and landmarks you see. Check the actual frame before making a claim.
+
+## Choosing a camera
+
+Automatic highlights open and close on the front camera when both cameras are available. Sets of up to three highlights use the front view. A four to seven shot selection can include one rear view and a longer set can include two. Use `--camera front` or `--camera rear` on `wrapped`, `sunset` or `postcard` to choose a single camera. Wrapped still calculates the driving statistics from all available coverage. A time-lapse keeps the front view for each drive when available. Search retains both views, and `diptych` deliberately pairs them.
+
+## Postcards
+
+```bash
+python3 scripts/dashcam.py postcard --at "2026-11-23 00:58:15" --title "Mumbai after midnight" --style palette --living
+python3 scripts/dashcam.py postcard --style diptych --one-per-drive
+python3 scripts/dashcam.py postcard --style then-now --format phone
+python3 scripts/dashcam.py postcard --monthly --preview
+```
+
+Pick a specific moment, use `--id` or let the toolkit favour saved photos and varied compositions. `diptych` needs front and rear samples within two seconds. `triptych` uses three photos. `then-now` pairs the same camera near the same GPS location on different dates. `explorer` draws the route when available. `--living` plays footage forward and back inside a single-photo layout with a border. `--original` adds the uncropped frame.
+
+## Chase the light
+
+```bash
+python3 scripts/dashcam.py sunset --tz Asia/Kolkata --calendar --best 10
+python3 scripts/dashcam.py sunset --sunrise --tz Asia/Kolkata --location 19.04,72.82 --film
+python3 scripts/dashcam.py sunset --golden-hour --camera front --timelapse --vertical
+```
+
+Choose the **camera clock's time zone**. The default is the computer's local zone. Named zones use Python 3.9+ with a time zone database. For a fixed offset use `--tz +05:30` or `--tz=-05:00`.
+
+The atlas ranks likely light windows using solar elevation, camera direction while moving, image quality and sky colour. Mountains, buildings and cloud cover can hide the sun. A manual location fills in missing GPS. With neither, matches are labelled visual estimates based on colour and time of day. `--atlas` includes every candidate. `--calendar` picks one per day and adds a private CSV. A time-lapse follows sampled frames in order.
+
+## Dashcam Wrapped
+
+```bash
+python3 scripts/dashcam.py wrapped --year 2026 --tz Asia/Kolkata --stories --reel --photos
+python3 scripts/dashcam.py wrapped --from 2026-11-01 --to 2026-11-15 --film --share
+```
+
+Each recap includes an interactive page, `poster.png`, `wrapped.json` and `drives.csv`. Explore a calendar, route drawing, speed and daylight breakdowns, favourite moments, colour palette and a driving personality with the reason it was chosen. Add vertical story cards, a portrait reel, a landscape film or individual photographs. Videos are silent.
+
+### How far did you drive?
+
+A camera can overwrite the morning video while keeping the GPS log. On recorded days, Wrapped uses the verified 70mai log for the distance and route, including those earlier kilometres. Clip GPS fills in dates without a verified log and time outside the log window. To limit the recap to one outing, specify both timestamps. Using `--drive` keeps the estimate within the selected drive windows.
+
+`index`, `wrapped` and `import --remember` look for `GPSData*.txt` on the card and cache matching fixes in your private archive. If you saved the log separately, attach it once.
+
+```bash
+python3 scripts/dashcam.py index --gps-log /path/to/GPSData000001.txt
+python3 scripts/dashcam.py wrapped --from "2026-11-19 08:00" --to "2026-11-19 22:30"
+```
+
+Check `distance_source` in `wrapped.json` to see which GPS sources contributed to `km`. The card and clip totals can cover the same road. The per-drive CSV reports clip distance only.
+
+Recorded time merges overlapping cameras and excludes gaps and parking clips. GPS coverage measures how much recorded time has usable clip GPS. Missing measurements stay unavailable. Sunset counts represent days recorded near sunset, even if the camera faced away from the sun.
+
+## Before sharing
+
+Use `--share` to omit source links, notes, OCR text, exact coordinates and route shapes. Wrapped still includes calendar dates and aggregate statistics. Use a neutral title and caption. `--hide-ends 3` filters photos within three minutes of either end of each drive. With `--share --hide-zone 19.04,72.82,1`, photos within one kilometre and photos without GPS are excluded. Repeat for multiple zones. Zone filtering is limited to stills and sampled time-lapses.
+
+Review the entire export. Cropping the lower 12% can hide a typical stamp. Faces, plates, other stamps, signs and recognisable locations can remain. Nearby video frames can show more than a selected photograph. Keep the private edition and database local.

@@ -4,9 +4,11 @@ The repository: [github.com/ialimustufa/dashcam-toolkit](https://github.com/iali
 
 ```text
 SKILL.md                  instructions the AI agent follows
-scripts/dashcam.py        the tool (Python standard library + ffmpeg)
+scripts/dashcam.py        CLI entry point and media tools
+scripts/dashcam_core/     archive, search, solar calculations, gallery and creative exports
 references/               details the agent reads when needed
 tests/test_dashcam.py     end-to-end tests
+tests/test_archive.py     archive, privacy, solar and rendering tests
 install.sh                the one-line installer
 docs/, mkdocs.yml         this site
 TODO.md                   roadmap

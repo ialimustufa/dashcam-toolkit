@@ -53,7 +53,7 @@ An unknown type code in a recognised name becomes kind `other`, so it's never mi
 - Keyframes come every second.
 - Normal clips are 180 s and follow each other with no gap; emergency clips are 30 s.
 - **An emergency clip interrupts the normal recording.** When the G-sensor or the button triggers, the current normal clip stops about 1 s after the trigger, the emergency clip (from 5.5 s before the trigger to about 24.5 s after) is saved in `Event/`, and the next normal clip starts where the emergency clip ends. The clip numbers skip one: `NO…832F` (cut short), `EV…833F`, `NO…834F`. So the normal folder alone has a gap of about 24 s at every emergency clip. The toolkit fills those gaps from the emergency clips (see "Drives" in `commands.md`).
-- The card also holds `GPSData000001.txt`, a running GPS log (`$V02` header, then Unix time, fix, latitude, longitude and further fields per second, with the clip's name). It isn't read yet: on the card tested it lagged the footage by several hours.
+- The card also holds `GPSData000001.txt`, a running GPS log (`$V02` header, then Unix time, fix, latitude, longitude and further fields per second, with the clip's name). Wrapped and trip memories align the log to the camera clock using clip names and check it against moving GPS fixes in the videos before using it for distance.
 - There's no `creation_time` metadata.
 
 **HEVC output is tagged `hvc1`** so QuickTime, Photos and iOS will play it.

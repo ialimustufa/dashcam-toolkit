@@ -1,14 +1,15 @@
 ---
 name: dashcam-toolkit
-description: Work with dashcam footage from an SD card or folder (70mai, Viofo, BlackVue, Nextbase and other car cameras) - import a card with verified copies, check a card for gaps, damaged clips and a wrong clock, join clips into one video per drive with live speed subtitles, find a moment by looking through contact sheets ("when the bus cut me off"), find near misses the G-sensor didn't save, cut out a moment, collect emergency clips, build an evidence pack for insurance or police, replay a drive on a map, make a short road-trip film or a vertical video for Reels, Shorts and TikTok, turn night traffic into light-trail long exposures, keep a searchable road memory of what each drive passed ("when did I pass a yellow truck?"), read the hidden GPS track (speed, route, GPX, drive log), and strip audio, GPS and metadata before sharing. Use this whenever the user mentions a dashcam, dash cam, car camera, SD card footage, a near miss, an accident or incident on the road, insurance or police footage, or a road-trip or social media video, light trails or long exposures of driving, or wants to search their drives by what was seen or remove the audio from car videos, even if they don't name the skill.
-compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). No Python packages needed.
+description: Work with dashcam footage on an SD card or in a folder, including 70mai, Viofo, BlackVue and Nextbase. Use for dash cam and car camera requests, verified imports, card health, joining clips, GPS tracks, GPX, speed subtitles, drive logs, map replays, finding an incident by sight, detecting near misses, cutting moments, emergency clips and evidence packs for insurance or police. For “make a trip memory” or “remember this trip”, create a scenic photo album, widescreen film and vertical dashboard video with gauges together. Make road-trip films, vertical videos, light trails, living postcards, sunset atlases and Dashcam Wrapped recaps. Use Road Memory to index footage and search drives, photos, notes and locations. Remove audio, GPS and metadata before sharing.
+metadata:
+  compatibility: Requires Python 3.8+ and ffmpeg/ffprobe (macOS, Linux or Windows). Optional recognition uses additional local tools.
 ---
 
 # Dashcam toolkit
 
 One command-line tool, `scripts/dashcam.py` (in the same folder as this SKILL.md file), covers the common dashcam jobs.
 
-- **It is lossless.** It uses ffmpeg stream copy for joining, cutting and stripping, so the picture stays exactly what the camera recorded. Joining 3 clips (1.4 GB) takes about 2 seconds. Only the films and a blurred stamp are re-encoded.
+- **It is lossless.** It uses ffmpeg stream copy for joining, cutting and stripping, so the picture stays exactly what the camera recorded. Joining 3 clips (1.4 GB) takes about 2 seconds. Creative videos and stamp blurring use re-encoding.
 - **It decodes the camera's hidden GPS track.** This gives speed, heading and route without the maker's app.
 - **It never changes the original files** unless the user explicitly asks for that.
 
@@ -67,7 +68,11 @@ Run it with `python3`, as shown: some skill installers drop the executable bit.
 | A short video of a drive or road trip to watch or share | `film FOLDER` (2 minutes by default; see "Road-trip film" below) |
 | A vertical video of a drive for Instagram Reels, YouTube Shorts or TikTok | `social FOLDER --drive N` (45 s by default; see "Vertical video" below) |
 | Light trails: night traffic as a long-exposure photo and a short video, for posting | `trails FOLDER` (see "Light trails" below) |
-| Remember what each drive passed, so it can be searched later ("when did I pass a yellow truck?") | `remember FOLDER`, then write notes from the sheets, then `recall WORDS` (see "Road memory" below) |
+| Make a trip memory, remember this trip, create a travel keepsake | `trip-memory` with reviewed scenes and both films by default. Follow [Trip memories](references/trip-memory.md). |
+| Keep a searchable Road Memory | `index FOLDER`, then `ask WORDS --gallery` |
+| Recap a year or month, or request Wrapped | `wrapped --year YYYY --stories --reel` |
+| Make a print or a looping postcard | `postcard --style palette --living` |
+| Find sunsets, sunrises or the golden hour | `sunset --atlas --tz ZONE` |
 | Check the card or camera: missing footage, damaged clips, wrong date, how long the card lasts | `health CARD` |
 | See what the G-sensor / emergency button saved | `events FOLDER` (`--collect` to copy them out) |
 | Send footage to insurance, police or a lawyer | `pack FOLDER --at "..." --note "..." --zip` |
@@ -161,20 +166,18 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 - **Only lights build up**, so lit car paint doesn't smear. The lens bulge is eased, the picture graded a little, and the camera's stamp cropped off. When picking, it leaves out the first and last 3 minutes of each drive (`--hide-ends`), where people live and park.
 - Show the user the photos and let them choose. Before they post one, mention readable number plates of nearby cars (at stops especially) and whether the place gives away where they live or work. It's re-encoded (H.264), so not for evidence.
 
-## Road memory
+## Trip memories
 
-`remember FOLDER` saves each drive into road memory: `~/dashcam-memory/<date>_<time>/` (`--memory DIR` for elsewhere), with contact sheets of the front camera (a frame every 10 s, `--every`), the GPS track (`track.csv`) and a `notes.md` for you to fill in. Drives already in memory are skipped and notes are never overwritten, so offer it after every `import`: the card records over its oldest footage after a few hours of driving, and the notes outlast it.
+For a trip memory, automatically deliver **the scenic album, 16:9 cinematic film and 9:16 dashboard film** in a single private offline page with a separate searchable index. Follow [Trip memories](references/trip-memory.md) before rendering. Review real frames yourself, include every relevant leg, and omit stops, near-duplicates and filler. Keep the originals in place. Use `trip-memory` even when the user does not mention the videos. Respect explicit requests for fewer outputs. An ordinary backup, archive update or search keeps its own workflow.
 
-1. Run `remember` and note the folders it prints for new drives.
-2. Look at every sheet of each new drive, in order (read the JPEG files). A 30-minute drive is about 12 sheets.
-3. Write what you see into that drive's `notes.md`, one line per thing, starting with the time printed under the frame:
+## Road Memory 2.0
 
-   `- 01:05:20 white Maruti Ertiga changing lanes on the Sea Link`
+Use `index FOLDER` for a local archive, or `import SOURCE DEST --remember` to index verified copies. The default database is `~/dashcam-memory/road.sqlite3`. Use the same `--memory DIR` on every command when the user chooses another archive. `index --status` shows counts, `index --resume` revisits registered paths, and `index --verify` checks database integrity and source availability. Default sampling is every 30 seconds. Use `--every 5` for more detail or `--lite` for GPS and metadata only.
 
-   Note vehicles (colour, type, make when clear), the road (tunnel, bridge, flyover, toll, jam, roadworks), landmarks, the place names on signs, the weather, people and animals, and anything that happened. Use the plain words people search with. About one line per 30 s of driving is plenty; more where something happens. Don't copy number plates, and never write down where the user lives.
-4. Tell the user how many notes you wrote, and one or two things you saw.
-
-`recall WORDS` searches every note (all the words, any case) and prints each match with its date, time, speed, a map link and the sheet it came from. `recall` alone lists every note, and `--json` gives them as data. When the user asks "when did I pass...", "have I ever seen..." or "which drive had...", run `recall` first, trying other words too (truck or lorry, bike or motorbike). Then cut the moment with `moment` if the footage is still on the card or in the library; if nothing matches, `sheet` on the footage that's still there.
+1. For "when did I pass…" search `ask WORDS --json`, optionally with `--month YYYY-MM`, `--camera front` or `--near LAT,LON --radius KM`. Use `ask --gallery` to inspect matches. The default search covers notes, tags, dates and speed. It cannot identify arbitrary objects. Inspect `sheet` on the source if needed and only annotate what you see.
+2. Use `ask --id ID --note "what you saw"`, `--add-to NAME` or `--favorite`. A note replaces the existing annotation. `--capsule` saves a full-size cropped photo that survives removal of the card. `--clip` cuts a short muted excerpt from an online source. Use `--save NAME` and `--saved NAME` for recurring text searches.
+3. `postcard`, `sunset` and `wrapped` use the archive or accept paths directly. Use `--tz` for the camera clock. A sunset match estimates the light window. Check the photo before describing it. For Wrapped, report `km` as a GPS estimate with its `distance_source`. It automatically uses verified 70mai card logs. If the log is elsewhere, pass `--gps-log FILE`. Check the dates or use precise `--from` and `--to` bounds for one outing. Coverage is the fraction of recorded time with clip GPS. Never describe it as a fraction of the whole trip. Automatic highlights favour the front camera and include at most two rear shots when both views are available. Use `--camera front` for a front-only cut. Use `--stories` for vertical cards, `--reel` for a portrait film, `--film` for landscape.
+4. Keep the database and private galleries local. Use `--share` for public exports and review visible details including plates, faces and stamps. `--hide-zone LAT,LON,KM` excludes stills in sensitive places and those without GPS. Wrapped still includes calendar dates. Do not publish without permission.
 
 ## Card health
 

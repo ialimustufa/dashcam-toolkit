@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Road Memory</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f6f4ee;
+        color: #182929;
+        font:
+          16px/1.5 Arial,
+          sans-serif;
+        --orange: #ff7043;
+        --ink: #182929;
+      }
+      main,
+      header,
+      footer {
+        width: min(1370px, 92%);
+        margin: auto;
+      }
+      header,
+      footer,
+      .row,
+      nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      header {
+        padding: 24px 0;
+        border-bottom: 1px solid #18292944;
+      }
+      footer {
+        margin-top: 64px;
+        border-top: 1px solid #18292944;
+        padding: 24px 0 40px;
+      }
+      b,
+      small,
+      .micro,
+      button,
+      select {
+        font:
+          600 12px/1.4 ui-monospace,
+          monospace;
+        letter-spacing: 0.085em;
+        text-transform: uppercase;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        font-size: 13px;
+      }
+      .sun {
+        background: linear-gradient(
+          #ff6841 49%,
+          transparent 49% 55%,
+          #ff6841 55% 68%,
+          transparent 68% 75%,
+          #ff6841 75% 85%,
+          transparent 85% 91%,
+          #ff6841 91%
+        );
+        border-radius: 50%;
+        width: 32px;
+        height: 32px;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font:
+          normal clamp(52px, 8vw, 132px)/1 Georgia,
+          serif;
+        letter-spacing: -0.062em;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      h2 {
+        font:
+          normal clamp(35px, 4.2vw, 74px)/1.02 Georgia,
+          serif;
+        letter-spacing: -0.045em;
+      }
+      .hero {
+        margin: 56px 0 36px;
+        align-items: end;
+      }
+      .hero p {
+        max-width: 380px;
+        color: #54645e;
+        margin: 16px 0 0;
+      }
+      .intro {
+        margin-top: 20px;
+      }
+      button,
+      select,
+      input,
+      a {
+        font-size: 14px;
+        border: 1px solid #18292944;
+        border-radius: 6px;
+        padding: 12px 15px;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        text-decoration: none;
+      }
+      button,
+      select {
+        font-size: 12px;
+      }
+      button:hover,
+      a:hover,
+      .chosen {
+        background: var(--ink);
+        color: #fff;
+      }
+      input {
+        flex: 1;
+        min-width: 155px;
+        cursor: text;
+        background: #fffc;
+      }
+      nav {
+        justify-content: flex-start;
+        margin: 26px 0 18px;
+        gap: 9px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 325px), 1fr));
+        gap: 32px 18px;
+      }
+      .photo {
+        position: relative;
+        text-align: left;
+        border: 0;
+        padding: 0;
+        overflow: hidden;
+        letter-spacing: 0;
+        text-transform: none;
+        font: inherit;
+        border-radius: 0;
+        transition: transform 0.2s;
+      }
+      .photo:hover {
+        background: transparent;
+        color: inherit;
+        transform: translateY(-3px);
+      }
+      img {
+        display: block;
+        width: 100%;
+        object-fit: cover;
+      }
+      .photo img {
+        aspect-ratio: 1.78;
+        background: #e0dfd9;
+        border-radius: 6px;
+      }
+      .postcards img {
+        aspect-ratio: 1.5;
+        object-fit: contain;
+        background: #e9e6de;
+      }
+      .photo .row {
+        margin-top: 12px;
+        gap: 4px;
+      }
+      .photo small {
+        color: #636d66;
+        font-size: 10px;
+      }
+      .photo p {
+        margin-top: 6px;
+        overflow-wrap: anywhere;
+      }
+      .swatches {
+        display: flex;
+        height: 10px;
+        border-radius: 3px;
+        overflow: hidden;
+      }
+      .swatches i {
+        flex: 1;
+      }
+      dialog {
+        background: #f6f4ee;
+        color: inherit;
+        max-width: min(1000px, 94vw);
+        width: 100%;
+        border: 0;
+        padding: 20px;
+        border-radius: 9px;
+      }
+      dialog::backdrop {
+        background: #071317d9;
+      }
+      dialog img {
+        max-height: 57vh;
+        object-fit: contain;
+        background: #132223;
+      }
+      dialog p {
+        margin: 13px 0;
+        overflow-wrap: anywhere;
+      }
+      dialog .row {
+        margin: 0 0 14px;
+      }
+      dialog a {
+        display: inline-block;
+      }
+      section {
+        margin: 32px 0;
+      }
+      .canvas {
+        border-radius: 12px;
+        position: relative;
+        overflow: hidden;
+        color: #faf9ef;
+        background: #122629;
+        min-height: 300px;
+        padding: clamp(22px, 4vw, 64px);
+      }
+      #map svg {
+        width: 100%;
+        max-height: 425px;
+        display: block;
+      }
+      .road {
+        animation: draw 3s ease-in-out forwards;
+        stroke-dasharray: 1;
+        stroke-dashoffset: 1;
+      }
+      @keyframes draw {
+        to {
+          stroke-dashoffset: 0;
+        }
+      }
+      #map circle {
+        cursor: pointer;
+        stroke: #f6f4ee;
+        stroke-width: 2;
+      }
+      #map circle:hover,
+      #map circle:focus {
+        stroke: #fc7849;
+        stroke-width: 6;
+      }
+      #stats {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        border-block: 1px solid #18292944;
+        padding: 28px 0;
+        gap: 18px;
+      }
+      .num {
+        font: normal clamp(30px, 4vw, 60px)/1.1 Georgia;
+        letter-spacing: -0.04em;
+      }
+      .metric small {
+        color: #5e6964;
+      }
+      .chapter {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 30px;
+        padding: 38px 0;
+        border-top: 1px solid #18292944;
+        align-items: start;
+      }
+      .chapter p {
+        margin-top: 16px;
+        max-width: 55ch;
+      }
+      .chapter h2 {
+        margin: 10px 0 22px;
+      }
+      .chapter small {
+        color: #755644;
+      }
+      #cover {
+        padding: 0;
+        display: grid;
+        grid-template-columns: 1fr 1.3fr;
+      }
+      .copy {
+        padding: clamp(24px, 4vw, 60px);
+        align-self: center;
+      }
+      .copy small {
+        color: #ff976e;
+      }
+      .copy p {
+        margin-top: 24px;
+      }
+      .copy h2 {
+        margin-top: 28px;
+      }
+      #cover img {
+        height: 100%;
+        min-height: 360px;
+        max-height: 565px;
+      }
+      .calendar {
+        display: grid;
+        grid-auto-flow: column;
+        grid-template-rows: repeat(7, 1fr);
+        gap: 3px;
+        align-self: center;
+      }
+      .day {
+        aspect-ratio: 1;
+        border-radius: 2px;
+        max-width: 24px;
+        background: #dcded5;
+      }
+      .bar {
+        display: flex;
+        height: 24px;
+        gap: 2px;
+        margin: 10px 0;
+        border-radius: 4px;
+        overflow: hidden;
+      }
+      .bar i {
+        min-width: 3px;
+      }
+      #art .swatches {
+        height: 120px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 700px) {
+        .hero {
+          margin: 32px 0 24px;
+        }
+        #cover,
+        .chapter {
+          grid-template-columns: 1fr;
+        }
+        #cover img {
+          min-height: 0;
+          max-height: 320px;
+        }
+        #stats {
+          grid-template-columns: 1fr 1fr;
+        }
+        .chapter {
+          gap: 12px;
+        }
+        header small {
+          font-size: 9px;
+        }
+        .calendar {
+          gap: 2px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .road {
+          animation: none;
+          stroke-dashoffset: 0;
+        }
+        .photo {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <b class="brand"><i class="sun"></i>Road Memory</b><small id="type"></small>
+    </header>
+    <main>
+      <div class="hero row">
+        <h1 id="title"></h1>
+        <div>
+          <small id="edition"></small>
+          <p id="summary"></p>
+        </div>
+      </div>
+      <div id="story"></div>
+      <section id="map" class="canvas" hidden>
+        <div class="row"><small id="mapTitle"></small><small>GPS · offline projection</small></div>
+        <div id="drawing"></div>
+      </section>
+      <section id="album">
+        <div class="row">
+          <h2 id="galleryTitle">The contact sheet</h2>
+          <small id="count"></small>
+        </div>
+        <nav>
+          <input
+            type="search"
+            placeholder="Find a date, colour, tag or note"
+            aria-label="Search memories"
+            id="search"
+          /><select id="camera" aria-label="Camera">
+            <option value="">All cameras</option></select
+          ><select id="filter" aria-label="Collection">
+            <option value="">All collections</option></select
+          ><button id="play">Slideshow</button>
+        </nav>
+        <div class="grid" id="grid"></div>
+      </section>
+      <dialog>
+        <div class="row">
+          <button id="prev">← Previous</button><small id="slide"></small><button id="next">Next →</button
+          ><button id="close">Close ×</button>
+        </div>
+        <div id="detail"></div>
+      </dialog>
+    </main>
+    <footer><small>Dashcam Toolkit</small><small id="privacy"></small></footer>
+    <script>
+      const data = __ARCHIVE_PAYLOAD__,
+        frames = data.frames,
+        S = data.stats;
+      const $ = (id) => document.getElementById(id),
+        el = (tag, text = "", cls = "") => {
+          let n = document.createElement(tag);
+          n.textContent = text;
+          n.className = cls;
+          return n;
+        };
+      function swatch(list) {
+        let box = el("div", "", "swatches");
+        for (const c of list) {
+          let i = el("i");
+          i.style.background = c;
+          i.title = c;
+          box.append(i);
+        }
+        return box;
+      }
+      const date = (f) => (f.time ? f.time.slice(0, 19) : "Selected photograph"),
+        tags = (f) => [...new Set([...(f.tags || []), ...(f.phases || []), ...(f.collections || [])])];
+      document.title = $("title").textContent = data.title;
+      $("type").textContent = data.kind;
+      $("edition").textContent = data.share ? "Share edition" : "Private edition";
+      $("privacy").textContent = data.share
+        ? "Location data omitted · check visible details"
+        : "Private archive · keep this file local";
+      $("summary").textContent = S
+        ? S.first_day +
+          (S.first_day === S.last_day ? "" : " — " + S.last_day) +
+          " · " +
+          Math.round(S.coverage * 100) +
+          "% of recorded time has clip GPS" +
+          (S.distance_source ? " · Distance from " + S.distance_source : "")
+        : data.kind === "Sunset atlas"
+          ? "Light and direction suggest these scenes. Check the photographs for visibility."
+          : "A selection from your recorded journeys.";
+      function format(t) {
+        return t === null
+          ? "—"
+          : t >= 3600
+            ? (t / 3600).toFixed(1) + " h"
+            : t >= 60
+              ? Math.round(t / 60) + " min"
+              : Math.round(t) + " s";
+      }
+      function story() {
+        let wrap = $("story"),
+          cover = el("section", "", "canvas");
+        cover.id = "cover";
+        let copy = el("div", "", "copy");
+        copy.append(el("small", "Your driving portrait"), el("h2", S.personality), el("p", S.reason));
+        cover.append(copy);
+        let hero = frames.find((f) => f.image);
+        if (hero) {
+          let image = el("img");
+          image.src = hero.image;
+          image.alt = "Selected drive";
+          cover.append(image);
+        } else cover.append(swatch(S.palette.length ? S.palette : ["#f17950", "#ffbe82", "#e1d6bd"]));
+        let numbers = el("section");
+        numbers.id = "stats";
+        for (let [t, n] of [
+          ["GPS estimate (km)", S.km === null ? "—" : S.km.toLocaleString(undefined, { maximumFractionDigits: 1 })],
+          ["Recorded", format(S.seconds)],
+          ["Journeys", S.drives],
+          ["Days on the road", S.days],
+        ]) {
+          let a = el("div", "", "metric");
+          a.append(el("small", t), el("div", n, "num"));
+          numbers.append(a);
+        }
+        wrap.append(cover, numbers);
+        function chapter(k, t, p) {
+          let a = el("section", "", "chapter"),
+            b = el("div"),
+            c = el("div");
+          b.append(el("small", k), el("h2", t), el("p", p));
+          a.append(b, c);
+          wrap.append(a);
+          return c;
+        }
+        let cal = chapter(
+          "01 / Calendar",
+          S.streak === 1 ? "One day at a time" : S.streak + " days in a row",
+          "Your longest recording lasted " +
+            format(S.longest_seconds) +
+            ". The busiest month was " +
+            S.busiest_month +
+            ".",
+        );
+        let peak = Math.max(...Object.values(S.calendar));
+        let years = [...new Set(Object.keys(S.calendar).map((k) => k.slice(0, 4)))];
+        for (let year of years) {
+          let block = el("div", "", "calendar");
+          cal.append(el("small", year), block);
+          let d = new Date(year + "-01-01T00:00Z");
+          for (let i = 0; i < (d.getUTCDay() + 6) % 7; i++) block.append(el("span"));
+          while (d.getUTCFullYear() == +year) {
+            let k = d.toISOString().slice(0, 10),
+              a = el("div", "", "day"),
+              v = S.calendar[k];
+            a.title = k + " · " + format(v || 0);
+            if (v) a.style.background = "rgba(220,78,35," + (0.26 + (0.74 * v) / peak) + ")";
+            block.append(a);
+            d.setUTCDate(d.getUTCDate() + 1);
+          }
+        }
+        function bars(box, title, values) {
+          box.append(el("small", title));
+          let line = el("div", "", "bar");
+          Object.entries(values).forEach(([k, v], i) => {
+            let b = el("i");
+            b.style.background = ["#183538", "#eb7444", "#b3ba87", "#b79268"][i % 4];
+            b.style.flex = v;
+            b.title = k + " · " + format(v);
+            line.append(b);
+          });
+          box.append(
+            line,
+            el(
+              "p",
+              Object.entries(values)
+                .map(([k, v]) => k + " " + format(v))
+                .join("   /   ") || "No usable GPS intervals",
+            ),
+          );
+        }
+        let time = chapter(
+          "02 / In motion",
+          S.sunsets === null
+            ? "Gaps in the track"
+            : S.sunsets + " sunset " + (S.sunsets === 1 ? "day" : "days"),
+          S.sunsets === null
+            ? "No solar estimate from recorded footage for this period."
+            : "Dates with recorded GPS near sunset. You also drove near sunrise on " +
+                S.sunrises +
+                " days. The camera may have faced away from the sun.",
+        );
+        bars(time, "Light on the road", S.daylight);
+        let rhythm = chapter(
+          "03 / Rhythm",
+          S.stopped_seconds === null ? "Time in motion" : format(S.stopped_seconds) + " stationary",
+          "Peak recording hour · " +
+            String(S.busiest_hour).padStart(2, "0") +
+            ":00. " +
+            Object.entries(S.manoeuvres)
+              .map(([k, v]) => k + " × " + v)
+              .join(" · "),
+        );
+        bars(rhythm, "Speed · km/h", S.speed_bands);
+        if (S.scene_tags && Object.keys(S.scene_tags).length) {
+          let scenes = chapter(
+            "04 / Roadside",
+            "Through the lens",
+            "Tags found in sampled photographs. Several frames can describe the same scene.",
+          );
+          for (const [k, n] of Object.entries(S.scene_tags)) {
+            let line = el("div", "", "row");
+            line.append(el("p", k), el("b", n + " frames"));
+            scenes.append(line);
+          }
+        }
+        let art = chapter(
+          (Object.keys(S.scene_tags).length ? "05" : "04") + " / Impressions",
+          "Your colours",
+          S.area_cells
+            ? S.area_cells +
+                " approximate map cells visited. " +
+                S.repeated_cells +
+                " appeared on multiple drives."
+            : "Colours sampled from your footage.",
+        );
+        art.id = "art";
+        art.append(S.palette.length ? swatch(S.palette) : el("p", "Index frames for your colour palette."));
+      }
+      if (S) story();
+      let visible = frames.slice(),
+        cursor = 0,
+        timer = null;
+      const dialog = document.querySelector("dialog");
+      function show(i) {
+        if (!visible.length) return;
+        cursor = (i + visible.length) % visible.length;
+        const f = visible[cursor],
+          detail = $("detail");
+        detail.replaceChildren();
+        $("slide").textContent = cursor + 1 + " / " + visible.length;
+        if (f.image) {
+          let img = el("img");
+          img.src = f.image;
+          img.alt = f.note || date(f);
+          detail.append(img);
+        }
+        detail.append(
+          swatch(f.palette),
+          el("p", date(f) + " · " + f.camera + " · " + f.availability),
+          el("p", [f.note, ...tags(f)].filter(Boolean).join(" · ")),
+        );
+        if (f.lat != null)
+          detail.append(
+            el(
+              "p",
+              f.lat.toFixed(5) +
+                ", " +
+                f.lon.toFixed(5) +
+                " · " +
+                (f.speed_kmh == null ? "speed unknown" : Math.round(f.speed_kmh) + " km/h"),
+            ),
+          );
+        if (f.basis)
+          detail.append(
+            el(
+              "p",
+              f.basis +
+                (f.elevation == null ? "" : " · Solar elevation " + f.elevation + "°") +
+                (f.facing == null ? "" : " · " + f.facing + "° from camera axis"),
+            ),
+          );
+        if (f.id) detail.append(el("small", "Memory " + f.id), el("br"));
+        if (f.video) {
+          let a = el("a", "Open footage ↗");
+          a.href = f.video;
+          a.target = "_blank";
+          a.rel = "noopener";
+          detail.append(a);
+        }
+        if (f.command) {
+          let btn = el("button", "Copy clip command");
+          btn.onclick = async () => {
+            const cmd = f.command;
+            try {
+              await navigator.clipboard.writeText(cmd);
+              btn.textContent = "Copied";
+            } catch {
+              detail.append(el("p", cmd));
+            }
+          };
+          detail.append(btn);
+        }
+        if (f.image) {
+          let a = el("a", "Save photograph");
+          a.href = f.image;
+          a.download = "road-" + (cursor + 1) + ".jpg";
+          detail.append(a);
+        }
+        if (!dialog.open) dialog.showModal();
+      }
+      $("next").onclick = () => show(cursor + 1);
+      $("prev").onclick = () => show(cursor - 1);
+      $("close").onclick = () => dialog.close();
+      dialog.onclose = () => clearInterval(timer);
+      $("play").onclick = () => {
+        if (visible.length) {
+          show(0);
+          timer = setInterval(() => show(cursor + 1), 3500);
+        }
+      };
+      document.onkeydown = (e) => {
+        if (dialog.open && e.key === "ArrowRight") show(cursor + 1);
+        if (dialog.open && e.key === "ArrowLeft") show(cursor - 1);
+      };
+      function choices(id, values) {
+        for (let v of [...new Set(values)].sort()) $(id).add(new Option(v, v));
+        $(id).hidden = $(id).length < 2;
+      }
+      choices(
+        "camera",
+        frames.map((f) => f.camera),
+      );
+      choices("filter", frames.flatMap(tags));
+      function draw() {
+        let words = $("search").value.toLowerCase().trim().split(/\s+/);
+        visible = frames.filter(
+          (f) =>
+            (!$("camera").value || f.camera === $("camera").value) &&
+            (!$("filter").value || tags(f).includes($("filter").value)) &&
+            words.every((t) =>
+              [date(f), f.note, f.ocr, f.availability, ...tags(f), ...f.palette]
+                .join(" ")
+                .toLowerCase()
+                .includes(t),
+            ),
+        );
+        $("count").textContent = visible.length + " / " + frames.length;
+        $("grid").replaceChildren();
+        $("play").disabled = !visible.length;
+        if (!visible.length) $("grid").append(el("p", "No matches. Try a shorter search."));
+        visible.forEach((f, i) => {
+          let b = el("button", "", "photo"),
+            img = el("img");
+          img.loading = "lazy";
+          img.alt = f.note || date(f);
+          if (f.image) img.src = f.image;
+          else img.hidden = true;
+          let bar = el("div", "", "row");
+          bar.append(
+            el("b", f.time ? date(f) : "Plate " + String(i + 1).padStart(2, "0")),
+            el("small", f.camera + " / " + f.availability),
+          );
+          b.append(img, bar, el("p", f.note || tags(f).slice(0, 3).join(" · ")));
+          b.onclick = () => show(i);
+          $("grid").append(b);
+        });
+        map();
+      }
+      function map() {
+        const routes = S ? S.routes : [],
+          pins = S ? [] : visible.filter((f) => f.lat != null);
+        const coords = routes.flat().concat(pins.map((f) => [f.lat, f.lon]));
+        $("map").hidden = !coords.length;
+        if (!coords.length) return;
+        $("mapTitle").textContent = S ? "Your GPS routes" : "Select a photograph by location";
+        const svg = (t, attrs) => {
+          let a = document.createElementNS("http://www.w3.org/2000/svg", t);
+          for (let [k, v] of Object.entries(attrs)) a.setAttribute(k, v);
+          return a;
+        };
+        let picture = svg("svg", { viewBox: "0 0 1000 410" });
+        $("drawing").replaceChildren(picture);
+        let lo = 90,
+          hi = -90,
+          left = 180,
+          right = -180;
+        for (let [a, b] of coords) {
+          lo = Math.min(lo, a);
+          hi = Math.max(hi, a);
+          left = Math.min(left, b);
+          right = Math.max(right, b);
+        }
+        let k = Math.cos(((lo + hi) * Math.PI) / 360),
+          scale = Math.min(920 / Math.max(1e-6, (right - left) * k), 340 / Math.max(1e-6, hi - lo));
+        const xy = ([a, b]) => [
+          500 + (b - (left + right) / 2) * k * scale,
+          205 - (a - (lo + hi) / 2) * scale,
+        ];
+        for (let i = 0; i < 1000; i += 50)
+          picture.append(svg("path", { d: "M" + i + " 0v410 M0 " + i + "h1000", stroke: "#ffffff12" }));
+        for (let pts of routes) {
+          if (pts.length === 1) {
+            let [cx, cy] = xy(pts[0]);
+            picture.append(svg("circle", { cx, cy, r: 4, fill: "#ff7043" }));
+            continue;
+          }
+          picture.append(
+            svg("polyline", {
+              points: pts.map((p) => xy(p).join(",")).join(" "),
+              stroke: "#ff9564",
+              fill: "none",
+              "stroke-width": 3,
+              class: "road",
+              pathLength: 1,
+            }),
+          );
+        }
+        pins.forEach((f) => {
+          let [cx, cy] = xy([f.lat, f.lon]);
+          let circle = svg("circle", {
+            cx,
+            cy,
+            r: 10,
+            fill: f.palette[0] || "#f38054",
+            tabindex: 0,
+            role: "button",
+            "aria-label": date(f),
+          });
+          circle.onclick = () => show(visible.indexOf(f));
+          circle.onkeydown = (e) => {
+            if (e.key === "Enter") circle.onclick();
+          };
+          picture.append(circle);
+        });
+      }
+      if (data.kind === "Postcards") $("grid").classList.add("postcards");
+      $("galleryTitle").textContent = S
+        ? "Moments to keep"
+        : data.kind === "Sunset atlas"
+          ? "Light journal"
+          : data.kind === "Postcards"
+            ? "The collection"
+            : "The contact sheet";
+      $("album").hidden = !frames.length;
+      for (let id of ["camera", "filter", "search"]) $(id).oninput = draw;
+      draw();
+    </script>
+  </body>
+</html>

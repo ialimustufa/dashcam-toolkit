@@ -78,13 +78,13 @@ Whole drives with your speed on screen, the moment something happened (even if y
 
     [:octicons-arrow-right-24: Make light trails](guides/light-trails.md)
 
--   :material-brain:{ .lg .middle } **Road memory**
+-   :material-brain:{ .lg .middle } **Road Memory 2.0**
 
     ---
 
-    Your agent notes what each drive passed, so you can ask "when did I pass a sleeper bus?" long after the card has recorded over the footage.
+    Search your drives by time, place and notes. Save a living postcard, find sunset photos or turn a year of footage into Dashcam Wrapped.
 
-    [:octicons-arrow-right-24: Keep a road memory](guides/road-memory.md)
+    [:octicons-arrow-right-24: Explore Road Memory](guides/road-memory.md)
 
 </div>
 
@@ -199,6 +199,6 @@ python3 scripts/dashcam.py moment ~/Desktop/dash-cam --at "2026-11-19 16:57:05"
 
 **It treats footage as evidence.** Your originals are never changed unless you explicitly ask. Every copy is checksum-verified, and evidence packs include untouched originals and a `SHA256SUMS` file anyone can check.
 
-**It stays on your computer.** No account, no upload, no cloud. It's one Python file and ffmpeg.
+**It stays on your computer.** No account, no upload, no cloud. The core tools use Python and FFmpeg.
 
 <p style="margin-top: 2rem"><a class="md-button md-button--primary" href="getting-started/install/">Install it</a></p>

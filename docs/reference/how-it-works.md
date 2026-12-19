@@ -93,11 +93,13 @@ The G-forces are worked out for each GPS point from the speed and heading one se
 
 The trails themselves are one ffmpeg filter graph. The stamp strip is cropped off and the picture scaled to 1920 wide, its lens bulge eased (`lenscorrection`) and noise reduced (`hqdn3d`). A copy goes through a curve that keeps only pixels near white, and `lagfun` holds each pixel at its brightest; that is laid over the live picture with a "lighten" blend, so lights leave trails while everything else stays as it is. Then a light grade, and the vertical and horizontal layouts, with the caption drawn by the tool (as for `social`) and faded in.
 
-## Road memory
+## Road Memory 2.0
 
-`remember` writes one folder per drive, named by its start (`YYYY-MM-DD_HH-MM`), holding contact sheets made exactly as `sheet` makes them, the GPS track once a second as CSV, and `notes.md`. A folder that already has sheets is skipped, and an existing `notes.md` is never written over. The notes come from whoever looks at the sheets, usually the AI agent.
+Indexing records clip metadata, original locations, GPS, sampled frames, annotations, collections and saved searches in SQLite. Completed clips survive interruptions. A file signature lets repeat indexing skip probing and decoding. For a new location, a catalog key combines timestamp, camera, kind, size and three small file samples. Evidence and import verification use separate full-file checksums.
 
-`recall` reads every `notes.md`, skipping the comment at the top, and takes each line that starts with `- HH:MM` or `- HH:MM:SS` as a note. The date comes from the folder name; a time earlier than the drive's start is the next day. The speed and position come from `track.csv` at that second, and the contact sheet from the time range in its file name.
+Drive boundaries are derived from the catalog when queried. One GPS point per second is preferred across cameras. Wrapped merges overlapping recording intervals, excludes parking and splits duration at the hour. Clip statistics reject GPS steps over two seconds apart or faster than 300 km/h. For the distance estimate and route drawing, Wrapped prefers the 70mai card log within its daily time window. It aligns Unix timestamps to camera-local filenames and checks at least ten distinct moving seconds against the footage. Median position error must be at most 60 metres. The private archive keeps multiple fixes per second and skips overlapping copies. The log estimate excludes stationary drift, jumps and gaps over 30 seconds. Coordinates rounded to hundredths of a degree provide rough visit counts.
+
+Frame ranking uses edges, contrast, saturation, clipping, symmetry and sky colour. Solar ranking adds estimated elevation and camera alignment, reversing heading for rear cameras. The time zone is applied to the camera clock at query time. A matching light window cannot establish that the sun was visible. [Examples and limits](../guides/road-memory.md)
 
 ## Card health
 
@@ -109,6 +111,6 @@ Results go into `dashcam-output/` next to the footage. A marker file, `.dashcam-
 
 ## Requirements
 
-- Python 3.8 or newer, standard library only.
+- Python 3.8 or newer. Only optional OCR and CLIP features need extra tools or packages.
 - ffmpeg and ffprobe, any recent version. The tests run on the versions from Homebrew and Ubuntu.
 - macOS, Linux or Windows. Tested on macOS and Ubuntu.

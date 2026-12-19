@@ -1,0 +1,221 @@
+"""Turn a single scoped trip into an offline gallery and two coordinated cuts."""
+
+import datetime as dt
+import json
+import math
+import tempfile
+from pathlib import Path
+
+from . import archive, card_logs, gallery, trip_films, trip_route, vision
+
+
+def scenic(frames, limit):
+    """Conservative automatic shortlist. Never fill empty slots with rejected duplicates."""
+    candidates = [
+        f
+        for f in frames
+        if f["camera"] != "interior"
+        and "dark" not in f["tags"]
+        and (f["speed_kmh"] is None or f["speed_kmh"] >= 4)
+    ]
+    candidates = vision.front_per_drive(candidates)
+    candidates.sort(key=lambda f: ("Favourites" not in f["collections"], -f["score"]))
+    kept = []
+    # Give each drive a chance before a particularly contrasty stretch takes every slot.
+    for first_pass in (True, False):
+        for f in candidates:
+            if len(kept) >= limit:
+                break
+            if first_pass and any(k["drive"] == f["drive"] for k in kept):
+                continue
+            if any(
+                abs((k["time"] - f["time"]).total_seconds()) < 35
+                or math.dist(k["visual"], f["visual"]) < 125
+                for k in kept
+            ):
+                continue
+            kept.append(f)
+    return sorted(kept, key=lambda f: f["time"])
+
+
+def reviewed(frames, path):
+    choices = json.loads(path.expanduser().read_text(encoding="utf-8"))
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("--picks must contain a nonempty JSON list")
+    by_id = {f["id"]: f for f in frames}
+    result = []
+    for row in choices:
+        if isinstance(row, str):
+            row = {"id": row}
+        if not (isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"]):
+            raise ValueError("each pick needs an indexed frame ID")
+        f = by_id.pop(row["id"], None)
+        if not f:
+            raise ValueError(f"unknown, repeated or out-of-scope frame {row['id']}")
+        caption = row.get("caption", "")
+        factor = row.get("factor")
+        film = row.get("film", True)
+        if (
+            not isinstance(caption, str)
+            or type(film) is not bool
+            or (factor is not None and (type(factor) is not int or not 1 <= factor <= 5))
+        ):
+            raise ValueError("use a text caption, boolean film and optional integer factor from 1 to 5")
+        result.append(dict(f, caption=caption, factor=factor, film=film))
+    return result
+
+
+def plan(dc, drives, selected, lo, hi, td):
+    """Keep each shot inside its source and requested time bounds. Match rear by wall clock."""
+    clips, rear = {}, {}
+    for d in drives:
+        for c in d["trip"].clips:
+            cid = d["keys"][id(c)]
+            if cid not in d["active"] or c.kind not in ("normal", "event"):
+                continue
+            clips[cid] = c
+            if c.camera == "rear":
+                rear.setdefault(d["trip"].index, []).append(c)
+    choices = sorted(
+        (f for f in selected if f.get("film", True) and f["clip"] in clips),
+        key=lambda f: f["time"],
+    )
+    # Keep the front camera as the main view when both cameras are available.
+    choices = vision.front_per_drive(choices)
+    long_enough = [f for f in choices if clips[f["clip"]].duration >= 5]
+    if len(long_enough) >= 12:
+        choices = long_enough
+    if len(choices) > 12:
+        choices = [choices[round(i * (len(choices) - 1) / 11)] for i in range(12)]
+    shots = []
+    for i, f in enumerate(choices):
+        c = clips[f["clip"]]
+        left, right = max(lo, c.start), min(hi, c.end)
+        available = (right - left).total_seconds()
+        if available < 0.5:
+            continue
+        seconds = min(5, round(45 * (i + 1) / len(choices)) - round(45 * i / len(choices)))
+        factor = f.get("factor") or (1 if i in (0, len(choices) - 1) or i % 4 == 0 else 2 + i % 3)
+        factor = max(1, min(factor, int(available / seconds)))
+        duration = min(seconds * factor, available)
+        span = dt.timedelta(seconds=duration)
+        start = max(left, min(right - span, f["time"] - span / 2))
+        match = next(
+            (
+                r
+                for r in rear.get(f["drive"], [])
+                if c.camera == "front" and r.start <= start and r.end >= start + span
+            ),
+            None,
+        )
+        piece = dc.SocialPiece(
+            c,
+            (start - c.start).total_seconds(),
+            match,
+            (start - match.start).total_seconds() if match else 0,
+            duration,
+            factor,
+            start,
+            td / f"pair{i}.mp4",
+        )
+        shots.append((piece, f.get("caption") or f"Drive {f['drive']:02}"))
+    return shots
+
+
+def build(dc, db, a, drives, frames, out):
+    frames = [f for f in frames if f["camera"] != "interior"]
+    index_frames = frames
+    if a.collection:
+        frames = [f for f in frames if a.collection in f["collections"]]
+    if a.picks:
+        selected = reviewed(frames, a.picks)[: a.best]
+    elif a.collection:
+        selected = sorted(frames, key=lambda f: f["time"])[: a.best]
+    else:
+        selected = scenic(frames, a.best)
+    if not selected:
+        raise ValueError(
+            "no suitable photos. Check the trip range, index more frames or supply reviewed --picks"
+        )
+    drives = [d for d in drives if not a.drive or d["trip"].index in a.drive]
+    track = trip_route.embedded(dc, drives, a.lo, a.hi)
+    route = track
+    log_error = None
+    if a.gps_log:
+        try:
+            route = trip_route.card_log(dc, a.gps_log, a.lo, a.hi, track)
+            card_logs.save(db, route.p)
+        except (OSError, ValueError) as exc:
+            log_error = str(exc)
+    title = a.title or "The road we took"
+    dates = sorted({f["time"].strftime("%Y-%m-%d") for f in index_frames})
+    date = " – ".join(dict.fromkeys([dates[0], dates[-1]]))
+    dc.ensure_output_dir(out)
+    photos = out / "Scenic"
+    photos.mkdir()
+    data = {
+        "title": title,
+        "date": date,
+        "photos": 0,
+        "films": [],
+        "warnings": [],
+        "scenes": [],
+        "route_source": "card log" if route is not track else ("clips" if route else None),
+        "recorded_km": round(route.km[-1], 1) if route else None,
+    }
+
+    def warn(message):
+        data["warnings"].append(message)
+        dc.warn(message)
+
+    if log_error:
+        warn(f"Skipping card log. {log_error}")
+    for f in selected:
+        try:
+            jpg = vision.capsule(f) if f["path"] else archive.preview(db, f)
+        except ValueError:
+            jpg = archive.preview(db, f)
+            warn(f"Used a preview for {f['id']}")
+        if not jpg:
+            raise ValueError(f"No image available for {f['id']}")
+        name = f"Scenic/{len(data['scenes']) + 1:02}.jpg"
+        (out / name).write_bytes(jpg)
+        data["scenes"].append(
+            {
+                "id": f["id"],
+                "image": name,
+                "caption": f.get("caption") or f["note"],
+                "time": str(f["time"])[:19],
+                "camera": f["camera"],
+            }
+        )
+    data["photos"] = len(data["scenes"])
+    gallery.page(db, out / "archive.html", title, "Recording index", index_frames)
+    if any(not f["path"] for f in selected):
+        warn("Some originals are offline. Saved photos or previews are used for those scenes.")
+    if not a.album_only:
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            td = Path(temp)
+            shots = plan(dc, drives, selected, a.lo, a.hi, td)
+            if not shots:
+                warn(
+                    "No usable original clips for the selected shots. Reconnect footage to make both films."
+                )
+            else:
+                if not track:
+                    warn("GPS unavailable. The dashboard shows the camera clock and scene progress only.")
+                if any(not p.rear for p, _ in shots):
+                    warn("Some shots have no matching rear view. Those play with one camera.")
+                try:
+                    for file in trip_films.render(dc, shots, track, route, title, date, td):
+                        file.replace(out / file.name)
+                        data["films"].append(file.name)
+                except (OSError, ValueError) as exc:
+                    warn(f"Film render incomplete. {exc}")
+    payload = json.dumps(data, ensure_ascii=True, indent=2)
+    (out / "memory.json").write_text(payload, encoding="utf-8")
+    template = Path(__file__).with_name("trip.html").read_text(encoding="utf-8")
+    (out / "index.html").write_text(
+        template.replace("__TRIP__", payload.replace("<", "\\u003c")), encoding="utf-8"
+    )
+    return data

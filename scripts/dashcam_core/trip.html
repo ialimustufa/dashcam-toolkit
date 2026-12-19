@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Road Memory</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#092b28;--paper:#f6f3e9;--gold:#ffce85}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+header{min-height:68vh;display:flex;flex-direction:column;justify-content:space-between;color:var(--paper);background:linear-gradient(180deg,#061a1dcc,transparent 30%,#011f22e8),url('Scenic/01.jpg') center 53%/cover;padding:4vh 6vw 7vh}
+nav,section,.controls,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+a,button{color:inherit;text-underline-offset:.25rem}
+button{background:none;border:1px solid #9ea99c;border-radius:2em;padding:.6em 1.15em;cursor:pointer;font:inherit}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+small{font-size:.78rem;font-weight:600;letter-spacing:.22em;text-transform:uppercase}
+header small{color:var(--gold)}
+h1,h2{font:400 clamp(3rem,7vw,8rem)/1.04 Georgia,serif;letter-spacing:-.045em;margin:.25em 0;text-wrap:balance}
+h2{font-size:clamp(2.5rem,4vw,4.5rem)}
+main,footer{width:min(88vw,1480px);margin:auto}
+section{margin:3rem 0 1.25rem}
+#stage{background:#09201e}
+video{display:block;width:100%;max-height:82vh;margin:auto}
+#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:2rem 1.5rem}
+figure{margin:0}
+img{display:block;width:100%;object-fit:cover}
+figure img{aspect-ratio:16/10;cursor:zoom-in}
+figcaption{margin-top:.65rem;font:1.3rem Georgia,serif}
+time{font-size:.82rem;color:#526561;font-variant-numeric:tabular-nums}
+footer{margin:4rem auto 2rem;border-top:1px solid #b0b8ad;padding-top:2rem}
+dialog{width:min(96vw,1500px);background:var(--ink);color:var(--paper);border:0}
+dialog::backdrop{background:#061819ee}
+dialog img{object-fit:contain;max-height:72vh;margin-bottom:1rem}
+[hidden]{display:none!important}
+</style>
+<header>
+<nav><small>Road Memory</small><a href="archive.html">Recording index ↗</a></nav>
+<div><small id="date"></small><h1></h1><div id="stats"></div></div>
+</header>
+<main>
+<div id="cinema">
+<section><h2>On the road</h2><div class="controls" id="tabs"></div></section>
+<div id="stage"><video controls playsinline preload="metadata" poster="Scenic/01.jpg"></video></div>
+<p><a id="download" download>Save film ↓</a> &nbsp; <span id="details"></span></p>
+</div>
+<p id="notes"></p>
+<section><h2>Along the way</h2><small id="count"></small></section>
+<div id="grid"></div>
+</main>
+<footer><small>Private trip memory</small><a href="archive.html">Search the recording index ↗</a></footer>
+<dialog aria-label="Photograph viewer">
+<img id="photo" alt="">
+<div class="controls"><button id="prev" aria-label="Previous photo">←</button><span id="label"></span><button id="next" aria-label="Next photo">→</button>
+<button id="play">Slideshow</button><a id="save" download>Save photo ↓</a><button id="close">Close</button></div>
+</dialog>
+<script>
+const data=__TRIP__;
+const $=s=>document.querySelector(s);
+document.title=$('h1').textContent=data.title;
+$('#date').textContent=data.date;
+$('#stats').textContent=[data.recorded_km===null?'':data.recorded_km+' km recorded by GPS',data.photos+' photographs',data.films.length?data.films.length+' film'+(data.films.length>1?'s':''):''].filter(Boolean).join('    ·    ');
+$('#count').textContent=data.photos+' photographs';
+$('#notes').textContent=data.warnings.join(' ');
+$('#cinema').hidden=!data.films.length;
+const player=$('video');
+for (const file of data.films) {
+  const button=document.createElement('button'), dash=file==='dashboard.mp4';
+  button.textContent=dash?'Dashboard':'Widescreen';
+  $('#tabs').append(button);
+  button.onclick=()=>{
+    player.pause();
+    player.src=$('#download').href=file;
+    if(dash) player.removeAttribute('poster'); else player.poster='Scenic/01.jpg';
+    for(const b of $('#tabs').children)b.setAttribute('aria-pressed',String(b===button));
+    $('#details').textContent=dash && data.recorded_km!==null?'Gauges use recorded GPS. The clock and distance jump between highlights.':'';
+  };
+}
+if(data.films.length)$('#tabs').firstChild.click();
+const dialog=$('dialog');
+let index=0,timer;
+function show(i){
+  index=(i+data.photos)%data.photos;
+  const s=data.scenes[index];
+  $('#photo').src=$('#save').href=s.image;
+  $('#photo').alt=s.caption||s.time;
+  $('#label').textContent=[(index+1)+' / '+data.photos,s.caption,s.time].filter(Boolean).join(' · ');
+}
+data.scenes.forEach((s,i)=>{
+  const fig=document.createElement('figure'),link=document.createElement('a'),img=new Image(),cap=document.createElement('figcaption'),time=document.createElement('time');
+  img.loading='lazy';img.src=link.href=s.image;img.alt=s.caption||s.time;
+  cap.textContent=s.caption;
+  time.textContent=s.time.slice(11)+'  ·  '+s.camera;
+  link.onclick=e=>{e.preventDefault();show(i);dialog.showModal()};
+  link.append(img);fig.append(link,cap,time);$('#grid').append(fig);
+});
+function stop(){clearInterval(timer);timer=null;$('#play').textContent='Slideshow'}
+$('#play').onclick=()=>{if(timer)return stop();timer=setInterval(()=>show(index+1),4000);$('#play').textContent='Pause'};
+$('#close').onclick=()=>dialog.close();
+dialog.onclose=stop;
+$('#prev').onclick=()=>show(index-1);
+$('#next').onclick=()=>show(index+1);
+dialog.onkeydown=e=>{if(e.key==='ArrowLeft')show(index-1);if(e.key==='ArrowRight')show(index+1)};
+</script>
+</html>

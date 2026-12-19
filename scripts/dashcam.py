@@ -17,8 +17,12 @@ dashcam: a toolkit for dashcam footage.
     dashcam.py film    PATH...             a short road-trip film: timelapse, real-time moments, route
     dashcam.py social  PATH...             a vertical video for Reels, Shorts and TikTok, with gauges and a map
     dashcam.py trails  PATH...             night traffic as light trails: a long-exposure photo and videos
-    dashcam.py remember PATH...            road memory: each drive's contact sheets, GPS track and notes
-    dashcam.py recall  WORDS...            search road memory for what was seen
+    dashcam.py index PATH...               remember footage in the local drive archive
+    dashcam.py ask WORDS...                search, annotate and collect memories
+    dashcam.py postcard [PATH...]          design still and living postcards
+    dashcam.py sunset [PATH...]            discover golden hour and twilight photographs
+    dashcam.py trip-memory [PATH...]       scenic album and both widescreen and dashboard films
+    dashcam.py wrapped [PATH...]           build a visual recap of your drives
     dashcam.py health  PATH...             check the card: gaps, damaged clips, clock, hours it holds
 
 Run `dashcam.py <command> --help` for the options of each command.
@@ -47,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.3.2"
+__version__ = "2.0.0.dev0"
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts", ".avi"}
 OUTPUT_DIR_NAME = "dashcam-output"   # default output folder; never scanned as footage
@@ -3036,6 +3040,12 @@ def cmd_import(args) -> int:
     _, total, _ = card_space(src, args.card_size, root_only=True)
     per_hour = sum(recording_rates(normal_files).values())
     info("\n" + backup_summary(clips, total, per_hour, dt.date.today()))
+    if args.remember:
+        from dashcam_core import card_logs
+        options = ["--memory", str(args.memory)] if args.memory else []
+        for log in card_logs.discover([src], VIDEO_EXTS):
+            options.extend(["--gps-log", str(log)])
+        return main(["index", str(dest), *options])
     return 0
 
 
@@ -5317,25 +5327,7 @@ def cmd_trails(args) -> int:
     return 0
 
 
-# --------------------------------------------------------------------------- road memory
-
-MEMORY_DIR = Path.home() / "dashcam-memory"
-NOTE_LINE = re.compile(r"^\s*[-*]\s+(\d{1,2}:\d{2}(?::\d{2})?)\s*[-:]?\s+(\S.*)$")
-NOTES_HEAD = """# Drive {label}
-
-<!--
-Road memory for this drive. Look at each picture in the sheets folder and add a line for each thing worth
-remembering, starting with the time printed under the frame, like this:
-
-- {example} yellow truck overtaking on the left
-
-Write down what you can see: vehicles (colour and type), the road (tunnel, bridge, sea, junction, jam),
-landmarks, signs, the weather, people, animals and anything that happened.
-Search every drive with: dashcam.py recall WORDS
--->
-
-"""
-
+# --------------------------------------------------------------------------- contact sheet export
 
 def write_sheets(mine: Sequence[Clip], cam: str, ws: dt.datetime, we: dt.datetime, every: float, cols: int,
                  rows: int, tile_width: int, by_sec: Dict[dt.datetime, GpsPoint], out_dir: Path,
@@ -5374,140 +5366,6 @@ def write_sheets(mine: Sequence[Clip], cam: str, ws: dt.datetime, we: dt.datetim
         if not quiet:
             info(f"  {path}")
     return sheets
-
-
-def cmd_remember(args) -> int:
-    require_ffmpeg()
-    paths = [Path(p).expanduser() for p in args.paths]
-    clips, _ = scan(paths)
-    if not clips:
-        die("no readable dashcam videos found")
-    cams = sorted({c.camera for c in clips}, key=lambda k: CAMERA_ORDER.get(k, 9))
-    cam = args.camera if args.camera != "auto" else cams[0]
-    mine = [c for c in clips if c.camera == cam]
-    if not mine:
-        die(f"no {cam} camera footage here (cameras found: {', '.join(cams)})")
-    drives = group_trips(mine, args.gap, ("normal", "event", "parking"))
-    if args.drive:
-        drives = [t for t in drives if t.index in args.drive]
-    if not drives:
-        die("no drives match")
-    mem = ensure_output_dir(Path(args.memory).expanduser())
-    new = 0
-    for t in drives:
-        folder = mem / f"{t.start:%Y-%m-%d_%H-%M}"
-        sheets_dir = folder / "sheets"
-        notes = folder / "notes.md"
-        if any(sheets_dir.glob("*.jpg")):
-            info(f"Drive {t.index}: {t.label()} is already in memory: {folder}")
-            continue
-        sheets_dir.mkdir(parents=True, exist_ok=True)
-        pts = trip_gps(t) or gps_for_window(clips, t.start, t.end)
-        by_sec = {}
-        for p in pts:
-            by_sec.setdefault(p.time.replace(microsecond=0), p)
-        with open(folder / "track.csv", "w", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            w.writerow(["time", "lat", "lon", "speed_kmh"])
-            for s, p in sorted(by_sec.items()):
-                w.writerow([f"{s:%Y-%m-%d %H:%M:%S}", f"{p.lat:.6f}", f"{p.lon:.6f}", f"{p.speed_kmh:.0f}"])
-        sheets = write_sheets(mine, cam, t.start, t.end, args.every, 4, 4, 384, by_sec, sheets_dir, quiet=True)
-        if not notes.exists():                           # never overwrite notes
-            notes.write_text(NOTES_HEAD.format(label=t.label(), example=f"{t.start:%H:%M:%S}"), encoding="utf-8")
-        info(f"Drive {t.index}: {t.label()} ({human_dur(t.duration)}): {len(sheets)} sheet(s), one frame every "
-             f"{args.every:g} s{'' if pts else ', no GPS'}\n  {folder}")
-        new += 1
-    if new:
-        info("\nNext: look at each sheet in the sheets folders and write what you see into that drive's notes.md, "
-             "one line per thing, starting with the time under the frame. Then search with: dashcam.py recall WORDS")
-    return 0
-
-
-def sheet_covering(sheets: Sequence[Path], t: dt.datetime) -> Optional[Path]:
-    """The contact sheet (named <start>_to_<end>_...) with the frame at time t, or the nearest within a minute."""
-    best: Optional[Tuple[float, Path]] = None
-    for s in sheets:
-        m = re.match(r"(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)_to_(\d\d-\d\d-\d\d)", s.name)
-        if not m:
-            continue
-        a = dt.datetime.strptime(m.group(1), "%Y-%m-%d_%H-%M-%S")
-        b = dt.datetime.combine(a.date(), dt.datetime.strptime(m.group(2), "%H-%M-%S").time())
-        if b < a:
-            b += dt.timedelta(days=1)
-        off = 0.0 if a <= t <= b else min(abs((t - a).total_seconds()), abs((t - b).total_seconds()))
-        if off <= 60 and (best is None or off < best[0]):
-            best = (off, s)
-    return best[1] if best else None
-
-
-def read_memory(mem: Path) -> List[dict]:
-    """Every note in road memory, with its date and time, and the speed and position then (from track.csv)."""
-    found = []
-    for notes in sorted(mem.glob("*/notes.md")):
-        try:
-            start = dt.datetime.strptime(notes.parent.name[:16], "%Y-%m-%d_%H-%M")
-        except ValueError:
-            warn(f"skipped {notes}: its folder's name should start with the drive's date and time")
-            continue
-        track: Dict[str, dict] = {}
-        if (notes.parent / "track.csv").exists():
-            with open(notes.parent / "track.csv", newline="", encoding="utf-8") as f:
-                track = {row["time"]: row for row in csv.DictReader(f)}
-        sheets = sorted((notes.parent / "sheets").glob("*.jpg"))
-        in_comment = False
-        for line in notes.read_text(encoding="utf-8").splitlines():
-            line = re.sub(r"<!--.*?-->", "", line)
-            if "<!--" in line:
-                in_comment = True
-            if in_comment:
-                in_comment = "-->" not in line
-                continue
-            m = NOTE_LINE.match(line)
-            if not m:
-                continue
-            hms = m.group(1) if m.group(1).count(":") == 2 else m.group(1) + ":00"
-            try:
-                t = dt.datetime.combine(start.date(), dt.datetime.strptime(hms, "%H:%M:%S").time())
-            except ValueError:
-                continue
-            if t < start - dt.timedelta(minutes=5):      # the drive went on past midnight
-                t += dt.timedelta(days=1)
-            p = track.get(f"{t:%Y-%m-%d %H:%M:%S}") or track.get(f"{t - dt.timedelta(seconds=1):%Y-%m-%d %H:%M:%S}")
-            sheet = sheet_covering(sheets, t)
-            found.append({"time": t, "note": m.group(2).strip(), "drive": notes.parent.name,
-                          "speed_kmh": float(p["speed_kmh"]) if p else None,
-                          "lat": float(p["lat"]) if p else None, "lon": float(p["lon"]) if p else None,
-                          "sheet": str(sheet) if sheet else None})
-    return found
-
-
-def cmd_recall(args) -> int:
-    mem = Path(args.memory).expanduser()
-    if not mem.is_dir():
-        die(f"no road memory at {mem} yet. Make it with: dashcam.py remember FOOTAGE")
-    notes = read_memory(mem)
-    words = [w.lower() for w in args.words]
-    hits = [n for n in notes if all(w in n["note"].lower() for w in words)]
-    if args.json:
-        print(json.dumps([dict(n, time=n["time"].isoformat(sep=" ")) for n in hits], indent=2))
-        return 0
-    drives = len({n["drive"] for n in notes})
-    if not notes:
-        info(f"Road memory at {mem} has no notes yet: look at the sheets and write what you see into notes.md.")
-        return 1
-    what = f'match "{" ".join(args.words)}"' if words else "in all"
-    info(f"{len(hits)} note(s) {what} ({len(notes)} notes from {drives} drive(s) in {mem})\n")
-    for n in hits:
-        speed = f"{n['speed_kmh']:.0f} km/h" if n["speed_kmh"] is not None else "no GPS"
-        info(f"{fmt_time(n['time'])}  {speed:>9}  {n['note']}")
-        extra = ([maps_link(n["lat"], n["lon"])] if n["lat"] is not None else []) + \
-                ([f"sheet: {n['sheet']}"] if n["sheet"] else [])
-        if extra:
-            info("    " + "   ".join(extra))
-    if hits:
-        info(f'\nTo cut one out (if the footage is still on the card or in your library): '
-             f'dashcam.py moment FOOTAGE --at "{fmt_time(hits[0]["time"])}"')
-    return 0 if hits else 1
 
 
 # --------------------------------------------------------------------------- CLI
@@ -5555,6 +5413,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true", help="show what would happen, copy nothing")
     sp.add_argument("--card-size", type=above_zero, metavar="GB",
                     help="original card capacity for the next backup estimate (auto-detected at the card root)")
+    sp.add_argument("--remember", action="store_true", help="update Road Memory from the verified library after import")
+    sp.add_argument("--memory", type=Path, help="archive directory for --remember")
     sp.set_defaults(func=cmd_import)
 
     sp = sub.add_parser("trips", help="join clips into one video per drive (lossless)")
@@ -5729,22 +5589,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/light-trails)")
     sp.set_defaults(func=cmd_trails)
 
-    sp = sub.add_parser("remember", help="road memory: save each drive's contact sheets and GPS track, for notes on "
-                                         "what was seen (to search later with recall)")
-    paths_arg(sp)
-    sp.add_argument("--memory", default=str(MEMORY_DIR), help=f"where road memory lives (default {MEMORY_DIR})")
-    sp.add_argument("--every", type=above_zero, default=10, help="seconds between frames (default 10)")
-    sp.add_argument("--drive", type=int, nargs="+", help="only these drives (numbers from: trips --list --all-kinds)")
-    sp.add_argument("--camera", default="auto", choices=["auto", "front", "rear", "interior", "unknown"],
-                    help="which camera (default: front, or the only one)")
-    sp.add_argument("--gap", type=float, default=5, help="minutes without recording that end a drive (default 5)")
-    sp.set_defaults(func=cmd_remember)
-
-    sp = sub.add_parser("recall", help="search road memory: the notes on what was seen on every drive")
-    sp.add_argument("words", nargs="*", help='words that must all be in a note, e.g. yellow truck (none: every note)')
-    sp.add_argument("--memory", default=str(MEMORY_DIR), help=f"where road memory lives (default {MEMORY_DIR})")
-    sp.add_argument("--json", action="store_true", help="print the notes as JSON")
-    sp.set_defaults(func=cmd_recall)
+    # Also support callers that load this entry point with importlib.
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from dashcam_core.cli import register
+    register(sub, sys.modules[__name__])
 
     sp = sub.add_parser("health", help="check a card: recording gaps, damaged clips, the clock, how long it lasts")
     paths_arg(sp)

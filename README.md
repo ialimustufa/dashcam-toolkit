@@ -1,6 +1,6 @@
 # ![dashcam-toolkit: your dashcam's SD card, made useful. A night drive over a sea bridge with a speedometer, G-force meter, speed chart and route map on screen.](docs/assets/header.jpg)
 
-**Turn a dashcam's SD card into something useful:** whole drives instead of 3-minute pieces, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of each drive on a map, a two-minute film of a road trip, a vertical video for Reels and Shorts, light trails from night drives, a searchable memory of what each drive passed, evidence packs for insurance, a health check for the card, and clips that are safe to share.
+**Turn a dashcam's SD card into something useful:** whole drives instead of 3-minute pieces, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of each drive on a map, a two-minute film of a road trip, a vertical video for Reels and Shorts, light trails from night drives, a searchable archive, Dashcam Wrapped, living postcards and a sunset atlas, evidence packs for insurance, a health check for the card, and clips that are safe to share.
 
 dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, OpenAI Codex, Cursor, GitHub Copilot, Gemini CLI and 12 more AI agents. It's also a standalone command-line tool you can run yourself.
 
@@ -10,12 +10,12 @@ dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, Ope
 [![Docs](https://img.shields.io/badge/docs-ialimustufa.github.io-f5b301)](https://ialimustufa.github.io/dashcam-toolkit/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-blue)](https://agentskills.io)
 
-- **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds. Only the films and a blurred stamp are re-encoded.
+- **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds. Creative videos and stamp blurring use re-encoding.
 - **Reads the hidden GPS track.** You get speed, heading and route without the maker's app: as live subtitles in every joined video, as a map replay, and as GPX for Google Earth, Strava or any map tool.
 - **Finds what you didn't save.** It spots hard braking and swerves in the GPS track, and your agent can look through contact sheets of the footage to find "the bit where the bus cut me off".
 - **Catches a failing card early.** It finds gaps in the recording, damaged clips and a wrong clock before you need the footage.
 - **Your originals are never changed** unless you explicitly ask. Every copy is checksum-verified.
-- **One file, no dependencies.** It needs only Python 3.8+ and ffmpeg.
+- **Local by default.** Python 3.8+, FFmpeg and ffprobe cover the core features. OCR and semantic search are optional.
 
 **Documentation: [ialimustufa.github.io/dashcam-toolkit](https://ialimustufa.github.io/dashcam-toolkit/)**
 
@@ -52,7 +52,11 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 | *"Make a 2-minute film of our Goa trip, with the ghat road in real time"* | A title card, the drives as a timelapse, the moments you (or the agent) picked at normal speed, and the route drawn at the end. Long stops are left out, the stamp with your position is cropped off, and you can add music. |
 | *"Make a vertical video of last night's drive for Instagram"* | A 1080x1920 video for Reels, Shorts or TikTok laid out like the replay page: the G-force meter, speedometer and rear camera on the video, a speed chart and a map that follows the car. A timelapse with the moments you pick in real time. |
 | *"Make light trails from last night's drive"* | Night traffic as a long-exposure photo, plus a vertical and a horizontal video of the trails building up. It tries every stop and stretch of road, keeps the best three, and crops off the camera's stamp. |
-| *"Remember this drive"*, then *"When did I pass a sleeper bus?"* | The agent looks through the drive and writes notes on what it passed, saved with contact sheets and the GPS track in `~/dashcam-memory`. Search them any time, even after the card has recorded over the footage. |
+| *"Make a trip memory"* | A [scenic album](docs/guides/road-memory.md#trip-memories) with two films, widescreen and vertical with a dashboard, plus a searchable recording index. |
+| *"Index this drive"* | [Road Memory 2.0](docs/guides/road-memory.md) indexes your clips, GPS, photos and notes. Search by time, place, colour or text and save favourites even after the card is gone. |
+| *"Make my Dashcam Wrapped for this year"* | A recap with a recording calendar, driving personality, poster, story cards and an optional highlight film. Verified 70mai GPS logs recover distance even when earlier footage has been overwritten. |
+| *"Send me a postcard from the coast"* | A printable photo or silent looping video. Pick a time, pair the front and rear views, or revisit the same spot on two dates. |
+| *"Show me the best sunsets on this trip"* | A ranked photo album, solar calendar or time-lapse using the camera clock, GPS, heading and sky colour. |
 | *"Is my dashcam card OK?"* | Clips that can't be read, gaps in the recording while driving, clips cut short, a wrong clock, and how many hours of driving the card holds before it loops. |
 | *"Get me the clip from 4:57 pm yesterday, 30 seconds either side"* | A cut from every camera, plus a still frame. Clip boundaries are handled for you. It also prints your speed and location at that moment. |
 | *"What did the G-sensor save?"* | A list of emergency clips with time, speed and place. It can collect them into one folder per event. |
@@ -74,7 +78,7 @@ Every time, the agent:
 3. does the task;
 4. tells you where the results are.
 
-It writes everything into a `dashcam-output/` folder next to your footage. It asks before anything that would overwrite or delete the camera's files.
+Most exports go into `dashcam-output/` next to your footage. Road Memory and creative exports use `~/dashcam-memory/` by default. It asks before anything that would overwrite or delete the camera's files.
 
 ## Using the tool directly
 
@@ -95,8 +99,12 @@ python3 scripts/dashcam.py replay ~/Dashcam                          # a map + v
 python3 scripts/dashcam.py film ~/Dashcam --title "Goa 2026" --keep "2026-11-19 16:59:10+20" --music song.mp3
 python3 scripts/dashcam.py social ~/Dashcam --drive 3 --hide-ends 5 --title "Sea Link at night"  # vertical video
 python3 scripts/dashcam.py trails ~/Dashcam --drive 3                # light trails: photo + vertical and horizontal video
-python3 scripts/dashcam.py remember ~/Dashcam                        # road memory (then the agent writes the notes)
-python3 scripts/dashcam.py recall sleeper bus                        # search road memory
+python3 scripts/dashcam.py index ~/Dashcam                           # build Road Memory
+python3 scripts/dashcam.py ask "night" --gallery                     # browse an offline gallery
+python3 scripts/dashcam.py trip-memory --from 2026-11-19 --to 2026-11-19 --title "The lake road"
+python3 scripts/dashcam.py wrapped --year 2026 --stories --reel
+python3 scripts/dashcam.py postcard --style palette --living --share
+python3 scripts/dashcam.py sunset --atlas --tz Asia/Kolkata
 python3 scripts/dashcam.py health /Volumes/SDCARD                    # gaps, damaged clips, clock, hours it holds
 python3 scripts/dashcam.py privacy ~/Dashcam/2026-11-19 --blur-stamp # shareable copies
 ```
@@ -254,9 +262,11 @@ If none is found, the skill goes to the shared `~/.agents/skills/` folder.
 
 ```text
 SKILL.md                  instructions the AI agent follows
-scripts/dashcam.py        the tool itself (Python standard library + ffmpeg)
+scripts/dashcam.py        CLI entry point and media tools
+scripts/dashcam_core/     archive, search, solar calculations, gallery and creative exports
 references/               command reference, evidence-pack guide, camera formats
 tests/test_dashcam.py     end-to-end tests on generated footage (no real footage needed)
+tests/test_archive.py     archive, privacy, solar and rendering tests
 install.sh                one-line installer for 17 AI agents
 TODO.md                   roadmap
 docs/, mkdocs.yml         the documentation site

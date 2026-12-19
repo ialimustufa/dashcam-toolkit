@@ -19,6 +19,8 @@ Done: 128 copied, 0 already there, 0 failed.
 Each day's folder has a SHA256SUMS file. Check it any time with:  cd <day folder> && shasum -a 256 -c SHA256SUMS
 ```
 
+Add `--remember` to index the verified destination in [Road Memory](road-memory.md). A dry run skips indexing.
+
 ## When to back up again
 
 After a successful import, including one where every clip was already in the library, you get an estimate like this for a backup on 19 December 2026.
@@ -105,3 +107,4 @@ python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --move
 | `--move` | Delete each file from the card after its copy is verified. |
 | `--dry-run` | Show what would be copied, and copy nothing. |
 | `--card-size GB` | Set the original card capacity for the backup estimate. |
+| `--remember` | Index the library after a successful import. Use `--memory DIR` to choose the archive. |

@@ -375,7 +375,7 @@ class TestBackupSummary(unittest.TestCase):
             self.assertIsNone(dashcam.card_space(root, None, root_only=True)[1])
 
 
-class TestTrailsAndMemoryHelpers(unittest.TestCase):
+class TestTrailsHelpers(unittest.TestCase):
     def test_trail_candidates(self):
         pts = track([40] * 70 + [0] * 20 + [40] * 70)           # driving, a 20 s stop, driving
         t0 = pts[0].time
@@ -385,27 +385,6 @@ class TestTrailsAndMemoryHelpers(unittest.TestCase):
         # the stop (from 3 s in, 8 s long); one moving moment a minute (5 s), each with 1.5 s of footage before it
         self.assertEqual(sorted((s.t0, s.secs, s.stopped) for s in shots),
                          [(2, 5, False), (62, 5, False), (73, 8, True), (122, 5, False)])
-
-    def test_read_memory(self):
-        mem = Path(tempfile.mkdtemp(prefix="dashcam-memory-"))
-        self.addCleanup(shutil.rmtree, mem, True)
-        drive = mem / "2026-11-22_23-50"
-        (drive / "sheets").mkdir(parents=True)
-        for name in ("2026-11-22_23-50-00_to_23-59-50_front_every10s.jpg",
-                     "2026-11-23_00-00-00_to_00-09-50_front_every10s.jpg"):
-            (drive / "sheets" / name).write_bytes(b"")
-        (drive / "notes.md").write_text(dashcam.NOTES_HEAD.format(label="2026-11-22 23:50-00:10", example="23:50:00")
-                                         + "- 23:55:10 red double-decker bus <!-- check the rear -->\n"
-                                         "* 00:05 cow on the road\nnot a note\n")
-        (drive / "track.csv").write_text("time,lat,lon,speed_kmh\n2026-11-23 00:05:00,19.1,72.8,12\n")
-        notes = dashcam.read_memory(mem)
-        self.assertEqual([(n["time"], n["note"]) for n in notes],           # the example in the header isn't a note
-                         [(dt.datetime(2026, 11, 22, 23, 55, 10), "red double-decker bus"),
-                          (dt.datetime(2026, 11, 23, 0, 5), "cow on the road")])        # past midnight
-        self.assertEqual((notes[1]["speed_kmh"], notes[1]["lat"]), (12.0, 19.1))
-        self.assertTrue(notes[1]["sheet"].endswith("00-00-00_to_00-09-50_front_every10s.jpg"))
-        self.assertIsNone(notes[0]["speed_kmh"])
-
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
 class TestCommands(unittest.TestCase):
@@ -632,7 +611,7 @@ class TestCommands(unittest.TestCase):
         self.assertIn("1 skipped", run("privacy", src, "--keep-audio", "--out", out).stdout)
 
     def test_bad_numbers_are_refused(self):
-        for args in (("sheet", "--every", "-1"), ("sheet", "--cols", "0"), ("remember", "--every", "0"),
+        for args in (("sheet", "--every", "-1"), ("sheet", "--cols", "0"), ("index", "--every", "0"),
                      ("film", "--length", "0"), ("trails", "--count", "2.5")):
             r = run(args[0], self.card, *args[1:], check=False)
             self.assertEqual(r.returncode, 2, args)
@@ -1041,33 +1020,6 @@ dashcam.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
             self.assertEqual([(s["codec_type"], s["codec_name"], s["width"], s["height"]) for s in v],
                              [("video", "h264") + size])
             self.assertAlmostEqual(duration(video), 1 + 1.5 + 3, delta=0.2)  # 1 s before (the clip starts there)
-
-    def test_remember_and_recall(self):
-        mem = self.out("memory")
-        r = run("remember", self.card, "--memory", mem, "--every", "2")
-        drive = mem / "2026-11-19_16-54"
-        self.assertIn(str(drive), r.stdout)
-        self.assertEqual(len(list((drive / "sheets").glob("*.jpg"))), 1)
-        rows = list(csv.DictReader((drive / "track.csv").read_text().splitlines()))
-        self.assertEqual((rows[0]["time"], rows[0]["speed_kmh"]), ("2026-11-19 16:54:01", "36"))
-        notes = drive / "notes.md"
-        notes.write_text(notes.read_text() + "- 16:54:03 Red bus overtaking\n- 16:54:09 parked\n")
-        r = run("recall", "red", "BUS", "--memory", mem)
-        self.assertIn("1 note(s) match", r.stdout)
-        self.assertIn("2026-11-19 16:54:03    36 km/h  Red bus overtaking", r.stdout)
-        self.assertEqual(run("recall", "tram", "--memory", mem, check=False).returncode, 1)
-        found = json.loads(run("recall", "--memory", mem, "--json").stdout)
-        self.assertEqual([n["note"] for n in found], ["Red bus overtaking", "parked"])
-        before = notes.read_text()
-        r = run("remember", self.card, "--memory", mem, "--every", "2")
-        self.assertIn("already in memory", r.stdout)
-        self.assertEqual(notes.read_text(), before)                 # notes are never overwritten
-
-    def test_remember_rear_camera_uses_the_front_gps(self):
-        mem = self.out("memory-rear")
-        run("remember", self.card, "--memory", mem, "--every", "2", "--camera", "rear")
-        rows = list(csv.DictReader((mem / "2026-11-19_16-54" / "track.csv").read_text().splitlines()))
-        self.assertEqual((rows[0]["time"], rows[0]["speed_kmh"]), ("2026-11-19 16:54:01", "36"))
 
     def test_health(self):
         card = self.tmp / "health-card"

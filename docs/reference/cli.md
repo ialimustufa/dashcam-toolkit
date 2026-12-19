@@ -35,7 +35,7 @@ Unreadable clips (often the last one before a power cut) are reported and left o
 ## import
 
 ```text
-import SOURCE DEST [--move] [--dry-run] [--card-size GB]
+import SOURCE DEST [--move] [--dry-run] [--card-size GB] [--remember] [--memory DIR]
 ```
 
 Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and parking clips in `parking/`. Every new copy is verified by SHA-256 and listed in the day's `SHA256SUMS`. Repeat imports skip matching names, sizes and modification times. With `--move`, skips require matching SHA-256 checksums. [Guide](../guides/import.md)
@@ -45,6 +45,7 @@ Copy footage into `DEST/YYYY-MM-DD/`, with emergency clips in `events/` and park
 | `--move` | Delete each source file after its copy is verified. |
 | `--dry-run` | Show what would be copied. |
 | `--card-size GB` | Override the detected card capacity for the [next backup estimate](../guides/import.md#when-to-back-up-again). Use this for a copied folder. |
+| `--remember` | Index the library after a successful import. `--memory DIR` chooses the archive. |
 
 ## trips
 
@@ -272,34 +273,75 @@ Light trails: night traffic as a long-exposure photo, and a vertical and a horiz
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/light-trails`. |
 
-## remember
+## index
 
 ```text
-remember PATHS [--memory DIR] [--every SECONDS] [--drive N] [--camera CAM] [--gap MIN]
+index [PATHS] [--every SECONDS] [--lite | --deep] [--ocr] [--model DIR]
+      [--status] [--resume] [--rebuild] [--verify] [--cache-mb MB] [--gps-log FILE]
 ```
 
-Road memory: saves each drive's contact sheets, GPS track and a `notes.md` for notes on what was seen. Drives already saved are skipped, and notes are never overwritten. [Guide](../guides/road-memory.md)
+Build or inspect `~/dashcam-memory/road.sqlite3`. Every archive command accepts `--memory DIR`, `--gap MIN`, `--tz ZONE`, `--location LAT,LON` and `--json`. Indexing commits one clip at a time. Default sampling is 30 seconds, deep sampling is 5 seconds and lite mode skips photos. `--resume` revisits registered paths. `--verify` reports database integrity and source availability. `--cache-mb` trims reproducible previews.
 
-| Option | |
-|---|---|
-| `--memory DIR` | Default `~/dashcam-memory`. |
-| `--every SECONDS` | Seconds between frames on the sheets. Default 10. |
-| `--drive N` | Only these drives. |
-| `--camera` | Default front. |
-| `--gap MIN` | Default 5. |
-
-## recall
+## ask
 
 ```text
-recall [WORDS ...] [--memory DIR] [--json]
+ask [WORDS ...] [--like PHOTO] [--model DIR] [--limit N] [--gallery] [--clip]
+    [--save NAME | --saved NAME] [--id ID] [--note TEXT] [--capsule]
+    [--add-to NAME | --favorite] [--remove-from NAME]
 ```
 
-Searches road memory for notes with all the words (any case), and prints each with its date, time, speed, a map link and its contact sheet. With no words, lists every note. Exit code 1 if nothing matches. [Guide](../guides/road-memory.md)
+Search by notes, tags, time and speed. Default limit 100. Use a single frame ID for edits. A capsule keeps a full-size cropped image. An excerpt needs available video. No matches returns exit code 1 unless saving a new search.
 
-| Option | |
-|---|---|
-| `--memory DIR` | Default `~/dashcam-memory`. |
-| `--json` | The notes as JSON. |
+The selection commands share `--year YYYY`, `--month YYYY-MM`, `--from`, `--to`, `--drive N ...`, `--out DIR`, `--title TEXT`, `--share`, `--hide-ends MIN` and repeatable `--hide-zone LAT,LON,KM`. An end date includes that day. An end timestamp is exclusive. `ask`, `postcard` and `sunset` also accept `--camera`, `--near LAT,LON --radius KM`, `--id ID`, `--collection NAME`, `--on-this-day` and `--firsts`. Share mode removes private metadata. Inspect visible details before sharing.
+
+## postcard
+
+```text
+postcard [PATHS] [--at TIME] [--style STYLE] [--format FORMAT] [--caption TEXT]
+         [--best N | --one-per-drive | --daily | --monthly] [--preview] [--living] [--original]
+```
+
+Default is one classic print. Styles include `classic`, `polaroid`, `cinematic`, `minimal`, `retro`, `editorial`, `explorer`, `coordinates`, `monochrome`, `triptych`, `palette`, `then-now` and `diptych`. Formats are `print`, `portrait`, `square`, `phone` and `desktop`. Preview creates a selection gallery. Living postcards require a single-photo bordered style and the original video.
+
+## sunset
+
+```text
+sunset [PATHS] [--sunset | --sunrise | --golden-hour | --blue-hour | --twilight]
+       [--best N] [--look silhouette|dramatic|reflection] [--calendar] [--atlas]
+       [--film] [--vertical] [--timelapse]
+```
+
+Save up to five ranked sunset photos by default. Choose the camera time zone. `--atlas` shows all candidates. `--calendar` shows daily picks. Without GPS or a manual location, matches are visual estimates.
+
+## trip-memory
+
+```text
+trip-memory [PATHS] [--from DATE] [--to DATE] [--drive N ...] [--title TITLE]
+            [--picks FILE] [--collection NAME] [--best N] [--album-only]
+            [--gps-log FILE] [--memory DIR] [--out DIR] [--every SECONDS] [--json]
+```
+
+Build a private offline `index.html` with up to 24 scenic JPEGs, `widescreen.mp4` and `dashboard.mp4`. The searchable `archive.html` covers the selected trip. Date bounds include both days. A timestamp upper bound is exclusive. Supplying paths indexes those files before filtering the export. For a full library, scope the trip with dates or drive IDs.
+
+Use `--picks` for a reviewed JSON list of frame IDs from `ask --json` or objects such as `{"id":"FRAME_ID","caption":"The ridge","factor":1,"film":true}`. Album order follows the list. The films use up to 12 chronological highlights. A saved `--collection` limits photo choices. Without either option the tool ranks distinct moving views by visual quality. Use `--album-only` to omit video. The optional 70mai V02 `--gps-log` needs explicit start and end bounds and matching clip GPS. It cannot be combined with drive numbers.
+
+Read `memory.json` for the delivered files, warnings and recorded GPS estimate. Without online clips, available photos and previews still work. Without a GPS track the dashboard shows the camera clock and scenes. This private export includes locations and does not accept `--share`.
+
+## wrapped
+
+```text
+wrapped [PATHS] [--gps-log FILE] [--best N] [--film] [--reel] [--stories] [--photos]
+```
+
+Create an offline recap, poster, JSON statistics and CSV drive list. Select up to 12 highlights by default. Mixed-camera highlights lead with the front view and include at most two rear cuts. Use `--camera front` or `--camera rear` to restrict highlights without changing the statistics. Optional outputs include silent landscape and portrait films, vertical story cards and individual photos.
+
+Wrapped uses verified 70mai `GPSData*.txt` logs for distance and route shapes, including travel before the oldest surviving clip on a recorded day. It adds clip distances outside each day's log window. `index`, `import --remember` and `wrapped` cache matched fixes locally. For a log stored separately, pass `--gps-log FILE` to `index` or `wrapped`. Repeat the option for multiple files. Use `--from` and `--to` to isolate an outing, or `--drive` for only the selected drive windows.
+
+In `wrapped.json`, `km` is the GPS estimate and `distance_source` tells you where it came from. The `card_log_km` and `clip_km` fields may overlap. Never add them together. The per-drive CSV, speed, daylight and GPS coverage describe recorded clips.
+
+All three creative commands accept optional footage paths and `--every SECONDS`. Without paths they use the existing archive. Exports default to `MEMORY/dashcam-output/COMMAND` with a numbered suffix if needed.
+
+[Road Memory guide](../guides/road-memory.md)
 
 ## health
 

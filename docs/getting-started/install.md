@@ -120,7 +120,7 @@ Then start a **new** session in your agent so it picks up the skill.
 
 ## Or use it without an agent
 
-The tool is a single file, `scripts/dashcam.py`. Download the repository (or clone it) and run it with Python:
+Keep `scripts/dashcam.py` and the `scripts/dashcam_core/` package together. Download the repository (or clone it) and run it with Python:
 
 ```bash
 git clone https://github.com/ialimustufa/dashcam-toolkit
