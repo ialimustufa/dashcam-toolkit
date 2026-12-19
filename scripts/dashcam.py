@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "2.0.0.dev0"
+__version__ = "2.0.0"
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".ts", ".mts", ".m2ts", ".avi"}
 OUTPUT_DIR_NAME = "dashcam-output"   # default output folder; never scanned as footage

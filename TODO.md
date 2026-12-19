@@ -1,6 +1,6 @@
 # Roadmap
 
-The 2.0 development build adds Road Memory, Dashcam Wrapped, postcards and solar galleries. These ideas remain open. Sample footage is welcome.
+Version 2.0 adds a searchable Road Memory archive, trip albums and films, Dashcam Wrapped, postcards and solar galleries. These ideas remain open. Sample footage is welcome.
 
 ## Next
 
