@@ -26,6 +26,21 @@ Whole drives with your speed on screen, the moment something happened (even if y
 
 </div>
 
+<div class="dt-preview" id="demo" markdown>
+<video width="1280" height="720" controls playsinline preload="none" poster="demo/mumbai-lonavala.jpg" src="demo/mumbai-lonavala.mp4" aria-label="One-minute Dashcam Toolkit demo from Mumbai to Lonavala">
+  <a href="demo/mumbai-lonavala.mp4">Watch the Mumbai and Lonavala demo (MP4)</a>
+</video>
+<div markdown>
+
+## Mumbai to Lonavala in 60 seconds
+
+Find a tunnel exit in Mumbai, replay a night drive with GPS and follow the forest road to Pawna Lake. The film pairs real dashcam footage with animated walkthroughs and music.
+
+Explore the Lonavala clips in the Road Memory guide. Try the [dashboard film](guides/road-memory.md#trip-memories), [living postcard](guides/road-memory.md#postcards), [sunset highlights](guides/road-memory.md#chase-the-light) or [Dashcam Wrapped recap](guides/road-memory.md#dashcam-wrapped).
+
+</div>
+</div>
+
 ## It finds things for you
 
 <div class="grid cards" markdown>

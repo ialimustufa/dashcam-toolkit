@@ -10,6 +10,10 @@ dashcam-toolkit is an [Agent Skill](https://agentskills.io) for Claude Code, Ope
 [![Docs](https://img.shields.io/badge/docs-ialimustufa.github.io-f5b301)](https://ialimustufa.github.io/dashcam-toolkit/)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-blue)](https://agentskills.io)
 
+[![Dashcam Toolkit demo showing GPS replay, Mumbai light trails, the Lonavala forest road, a moving postcard and Dashcam Wrapped](docs/assets/demo.gif)](https://ialimustufa.github.io/dashcam-toolkit/#demo)
+
+[Watch the full 60-second demo from Mumbai to Lonavala](https://ialimustufa.github.io/dashcam-toolkit/#demo)
+
 - **Lossless.** Joining and cutting copy the camera's video bit-for-bit, with no re-encoding. A 9-minute drive is joined in about 2 seconds. Creative videos and stamp blurring use re-encoding.
 - **Reads the hidden GPS track.** You get speed, heading and route without the maker's app: as live subtitles in every joined video, as a map replay, and as GPX for Google Earth, Strava or any map tool.
 - **Finds what you didn't save.** It spots hard braking and swerves in the GPS track, and your agent can look through contact sheets of the footage to find "the bit where the bus cut me off".

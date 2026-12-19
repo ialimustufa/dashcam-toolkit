@@ -74,6 +74,25 @@
 .md-typeset .dt-facts li { margin: 0 !important; list-style: none; font-size: 0.75rem; color: #c9d1da; }
 .md-typeset .dt-facts li strong { color: #ffffff; }
 
+/* Film previews */
+.md-typeset video { display: block; width: 100%; height: auto; border-radius: 0.5rem; }
+.md-typeset figure:has(video) { width: 100%; }
+.dt-preview {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  scroll-margin-top: 6rem;
+  align-items: center;
+  gap: 1.5rem;
+  margin: 1.5rem 0;
+}
+.dt-preview-portrait { grid-template-columns: 36% 1fr; }
+.dt-preview > div > :first-child { margin-top: 0; }
+.dt-preview > div > :last-child { margin-bottom: 0; }
+@media (max-width: 44em) {
+  .dt-preview { grid-template-columns: 1fr; gap: 1rem; }
+  .dt-preview-portrait video { max-width: 15rem; margin: auto; }
+}
+
 /* The clips-to-drive picture */
 .dt-strip { display: grid; gap: 0.4rem; margin: 1rem 0 1.6rem; font-size: 0.66rem; }
 .dt-strip .row { display: grid; grid-template-columns: 6rem 1fr; align-items: center; gap: 0.7rem; }

@@ -18,7 +18,18 @@ The catalog lives in `~/dashcam-memory/road.sqlite3`. Use `--memory DIR` on each
 
 ## Trip memories
 
+<div class="dt-preview dt-preview-portrait" markdown>
+<video width="540" height="960" controls playsinline preload="none" poster="../../demo/lonavala/dashboard.jpg" src="../../demo/lonavala/dashboard.mp4" aria-label="Dashboard film of the forest bends and open hills near Lonavala">
+  <a href="../../demo/lonavala/dashboard.mp4">Watch the Lonavala dashboard clip (MP4)</a>
+</video>
+<div markdown>
+
 Ask the skill to “make a trip memory” for an outing. It reviews the scenery and creates a private page with a photo slideshow, a widescreen film and a vertical dashboard film. The recording index stays separate so repeated stops stay out of the album.
+
+**Lonavala and Pawna Lake** · Watch the speed drop as the car enters the forest bends. The dot on the route follows the car as the road opens out into the hills.
+
+</div>
+</div>
 
 ```bash
 python3 scripts/dashcam.py trip-memory --from 2026-11-19 --to 2026-11-19 --title "The lake road"
@@ -91,6 +102,13 @@ Automatic highlights open and close on the front camera when both cameras are av
 
 ## Postcards
 
+<figure>
+  <video width="900" height="600" controls playsinline preload="none" poster="../../demo/lonavala/postcard.jpg" src="../../demo/lonavala/postcard.mp4" aria-label="The road to Pawna Lake in a moving postcard with a five-colour palette">
+    <a href="../../demo/lonavala/postcard.mp4">Watch the Pawna Lake postcard (MP4)</a>
+  </video>
+  <figcaption>The road to Pawna Lake. The footage plays forward and back while the colour swatches stay still.</figcaption>
+</figure>
+
 ```bash
 python3 scripts/dashcam.py postcard --at "2026-11-23 00:58:15" --title "Mumbai after midnight" --style palette --living
 python3 scripts/dashcam.py postcard --style diptych --one-per-drive
@@ -101,6 +119,13 @@ python3 scripts/dashcam.py postcard --monthly --preview
 Pick a specific moment, use `--id` or let the toolkit favour saved photos and varied compositions. `diptych` needs front and rear samples within two seconds. `triptych` uses three photos. `then-now` pairs the same camera near the same GPS location on different dates. `explorer` draws the route when available. `--living` plays footage forward and back inside a single-photo layout with a border. `--original` adds the uncropped frame.
 
 ## Chase the light
+
+<figure>
+  <video width="1280" height="720" controls playsinline preload="none" poster="../../demo/lonavala/highlights.jpg" src="../../demo/lonavala/highlights.mp4" aria-label="Lonavala forest roads, Pawna Lake and sunset on the return drive">
+    <a href="../../demo/lonavala/highlights.mp4">Watch the Lonavala highlights (MP4)</a>
+  </video>
+  <figcaption>From the forest roads of Lonavala to Pawna Lake. On the drive back, the sky still glows with the sun 2.6° below the horizon.</figcaption>
+</figure>
 
 ```bash
 python3 scripts/dashcam.py sunset --tz Asia/Kolkata --calendar --best 10
@@ -113,6 +138,13 @@ Choose the **camera clock's time zone**. The default is the computer's local zon
 The atlas ranks likely light windows using solar elevation, camera direction while moving, image quality and sky colour. Mountains, buildings and cloud cover can hide the sun. A manual location fills in missing GPS. With neither, matches are labelled visual estimates based on colour and time of day. `--atlas` includes every candidate. `--calendar` picks one per day and adds a private CSV. A time-lapse follows sampled frames in order.
 
 ## Dashcam Wrapped
+
+<figure>
+  <video width="1280" height="720" controls playsinline preload="none" poster="../../demo/lonavala/wrapped.jpg" src="../../demo/lonavala/wrapped.mp4" aria-label="Animated preview of the Lonavala Wrapped poster and story cards">
+    <a href="../../demo/lonavala/wrapped.mp4">Watch the Lonavala Wrapped preview (MP4)</a>
+  </video>
+  <figcaption>Wrapped counted 259.3 km on the round trip from Mumbai to Pawna Lake using the full GPS log. The surviving clips covered 180.7 km.</figcaption>
+</figure>
 
 ```bash
 python3 scripts/dashcam.py wrapped --year 2026 --tz Asia/Kolkata --stories --reel --photos
