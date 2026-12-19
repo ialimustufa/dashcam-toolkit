@@ -22,9 +22,53 @@ def usable(points):
     ]
 
 
-def embedded(drives, lo, hi):
-    points = {p.time: p for d in drives for p in d["points"] if lo <= p.time < hi}
-    clean = usable(points.values())
+def intervals(clips, lo, hi):
+    merged = []
+    for c in sorted(clips, key=lambda x: x.start):
+        start, end = max(c.start, lo), min(c.end, hi)
+        if start >= end:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def scope(drives, args):
+    """Restrict both recaps to the same camera days, drive windows and recorded clips."""
+    scoped = []
+    for d in drives:
+        trip = d["trip"]
+        if args.drive and trip.index not in args.drive:
+            continue
+        spans = intervals([c for c in trip.clips if c.kind in ("normal", "event")], args.lo, args.hi)
+        if not spans:
+            continue
+        pts = []
+        i = 0
+        for point in d["points"]:
+            while i < len(spans) and point.time >= spans[i][1]:
+                i += 1
+            if i == len(spans):
+                break
+            if point.time >= spans[i][0]:
+                pts.append(point)
+        scoped.append((d, spans, pts))
+    if not scoped:
+        raise ValueError("no recorded drives in this range")
+    return scoped
+
+
+def clip_step(a, b):
+    """Return km only for plausible consecutive clip fixes."""
+    seconds = (b.time - a.time).total_seconds()
+    km = gps.haversine_km(a, b)
+    return km if 0 < seconds <= 2 and km * 3600 <= 300 * seconds else None
+
+
+def embedded(scoped):
+    clean = usable(p for _, _, points in scoped for p in points)
     return motion.Track(clean, clean[0].time) if len(clean) > 1 else None
 
 

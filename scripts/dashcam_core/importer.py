@@ -32,8 +32,8 @@ class ImportMatch:
         try:
             return (
                 not dst.is_symlink()
-                and import_signature(src.stat()) == import_signature(self.source)
                 and import_signature(dst.stat()) == import_signature(self.target)
+                and import_signature(src.stat()) == import_signature(self.source)
             )
         except OSError:
             return False
@@ -75,9 +75,7 @@ def backup_summary(clips: Sequence[Clip], total: Optional[float], per_hour: int,
         lines.append(f"Next backup: {today} (today if driving).")
     else:
         interval = "every day" if days == 1 else f"every {days} days"
-        lines.append(
-            f"Recommended interval: {interval} or after {limit} of driving, whichever comes first."
-        )
+        lines.append(f"Recommended interval: {interval} or after {limit} of driving, whichever comes first.")
         lines.append(f"Next backup: {today + dt.timedelta(days=days)}")
     return "\n".join(lines)
 
@@ -190,16 +188,19 @@ def cmd_import(args) -> int:
             if digest is None:
                 continue
         else:
-            before = import_signature(c.path.stat())
+            before = c.path.stat()
             ok, digest = verified_copy(c.path, t, exclusive=True)
             if not ok:
                 failed += 1
                 info(f"  FAILED  {rel}  (original left on the card)")
                 continue
             try:
-                changed = import_signature(c.path.stat()) != before
+                matched = ImportMatch(before, t.stat(), digest)
+                changed = import_signature(c.path.stat()) != import_signature(before)
             except OSError:
-                changed = True
+                failed += 1
+                warn(f"{rel} could not be rechecked after copying. Leaving both paths alone.")
+                continue
             if changed:
                 # Still being written: the copy may hold only part of it.
                 t.unlink(missing_ok=True)
@@ -214,7 +215,17 @@ def cmd_import(args) -> int:
             sums_file, [(digest, in_day)]
         )  # before deleting, even if an earlier run stopped here
         if args.move:
-            c.path.unlink()
+            # Check again after checksum I/O, including for a previously verified library copy.
+            if not matched.unchanged(c.path, t):
+                failed += 1
+                warn(f"{rel} changed before removal. Leaving the source in place.")
+                continue
+            try:
+                c.path.unlink()
+            except OSError as exc:
+                failed += 1
+                warn(f"Could not remove {c.path.name} after verifying the copy. {exc}")
+                continue
             moved += 1
     info(
         f"\nDone: {copied} copied, {skipped} already there, {failed} failed."

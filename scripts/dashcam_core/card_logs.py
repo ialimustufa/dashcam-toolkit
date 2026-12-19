@@ -2,11 +2,12 @@
 
 import csv
 import datetime as dt
+from bisect import bisect_right
 from collections import defaultdict
 from itertools import groupby
 from pathlib import Path
 
-from . import archive, common, gps, trip_route
+from . import archive, common, gps, motion, trip_route
 
 
 def discover(paths, video_exts):
@@ -107,3 +108,115 @@ def tracks(db, dates, lo, hi):
         points = [gps.GpsPoint(dt.datetime.fromisoformat(t), y, x, v, 0, 0) for t, y, x, v in rows]
         if len(points) >= 2:
             yield trip_route.card_track(points)
+
+
+def _windows(scoped, args):
+    """Use whole recorded days unless the user narrowed the time or drive window."""
+    dates = set()
+    for _, spans, _ in scoped:
+        for start, end in spans:
+            day = start.date()
+            while day <= (end - dt.timedelta(microseconds=1)).date():
+                dates.add(day)
+                day += dt.timedelta(days=1)
+    if not args.drive:
+        yield sorted(dates), args.lo, args.hi
+        return
+    for _, spans, _ in scoped:
+        lo, hi = spans[0][0], spans[-1][1]
+        yield sorted(day for day in dates if lo.date() <= day <= hi.date()), lo, hi
+
+
+class Route:
+    """Shared distance, optional small map lines or a full film timeline."""
+
+    def __init__(self, share, timeline):
+        self.km = self.card_km = 0.0
+        self.has_card = self.has_clips = False
+        self.lines = []
+        self._draw = not share and not timeline
+        self._steps = [] if timeline else None
+
+    @property
+    def source(self):
+        if self.has_card:
+            return "card log + clips" if self.has_clips else "card log"
+        return "clips" if self.has_clips else None
+
+    def add(self, points, steps, card):
+        # None separates runs. A measured standstill (0 km) still covers time.
+        line = []
+        stride = max(1, len(points) // (700 if card else 350))
+        for i, km in enumerate(steps, 1):
+            if km is None:
+                line = []
+                continue
+            a, b = points[i - 1], points[i]
+            self.km += km
+            if card:
+                self.has_card = True
+                self.card_km += km
+            else:
+                self.has_clips = True
+            if self._steps is not None:
+                self._steps.append((a, b, km))
+            if self._draw:
+                if not line:
+                    line = [[round(a.lat, 5), round(a.lon, 5)]]
+                    self.lines.append(line)
+                if i % stride == 0 or i == len(steps) or steps[i] is None:
+                    line.append([round(b.lat, 5), round(b.lon, 5)])
+
+    def track(self):
+        if not self._steps:
+            return None
+        # Keep clip gauges independent of the log. Only the overview and odometer use this track.
+        points, distances = [], []
+        total = 0.0
+        for a, b, km in sorted(self._steps, key=lambda step: step[1].time):
+            if not points or a.time > points[-1].time:
+                points.append(a)
+                distances.append(total)
+            total += km
+            points.append(b)
+            distances.append(total)
+        track = motion.Track(points, points[0].time)
+        track.km = distances
+        return track
+
+
+def reconcile(db, scoped, args, *, timeline=False, explicit=None):
+    """Prioritise actual connected card intervals. Clip GPS fills the uncovered time."""
+    result = Route(args.share, timeline)
+    starts, ends = [], []
+    for days, lo, hi in _windows(scoped, args):
+        for track in [explicit] if explicit is not None else tracks(db, days, lo, hi):
+            steps = []
+            for i, (a, b) in enumerate(zip(track.p, track.p[1:]), 1):
+                if not trip_route.connected(a, b):
+                    steps.append(None)
+                    continue
+                steps.append(track.km[i] - track.km[i - 1])
+                if ends and ends[-1] == a.time:
+                    ends[-1] = b.time
+                else:
+                    starts.append(a.time)
+                    ends.append(b.time)
+            result.add(track.p, steps, True)
+
+    for _, _, points in scoped:
+        steps = []
+        for a, b in zip(points, points[1:]):
+            km = trip_route.clip_step(a, b)
+            if km is not None and starts:
+                # A two-second clip step can straddle a log boundary.
+                i = bisect_right(ends, a.time)
+                overlap = dt.timedelta()
+                while i < len(starts) and starts[i] < b.time:
+                    overlap += min(ends[i], b.time) - max(starts[i], a.time)
+                    i += 1
+                elapsed = b.time - a.time
+                km = km * (1 - overlap / elapsed) if overlap < elapsed else None
+            steps.append(km)
+        result.add(points, steps, False)
+    return result

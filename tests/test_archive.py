@@ -264,14 +264,14 @@ class TestArchive(unittest.TestCase):
         video = ffprobe_json(self.out / "reel.mp4")["streams"][0]
         self.assertEqual((video["width"], video["height"]), (1080, 1920))
 
-    def logged_card(self, lat=51.5):
+    def logged_card(self, lat=51.5, duration=15, seconds=range(-20, 20)):
         card = self.folder / "logged"
         clip = card / "Normal" / "Front" / "NO20261119-100000-000123F.MP4"
-        make_clip(clip, seconds=15)
+        make_clip(clip, seconds=duration)
         add_fake_70mai_gps(clip, 51.5, 0.5)
         log = card / "GPSData000001.txt"
         lines = ["$V02"]
-        for second in range(-20, 20):
+        for second in seconds:
             utc = dt.datetime(2026, 11, 19, 4, 30, tzinfo=dt.timezone.utc) + dt.timedelta(seconds=second)
             lon = 0.5 + second * 10 / (111320 * 0.62)
             lines.append(f"{int(utc.timestamp())},A,{lat},{lon},0,1000,0,0,0,{clip.name}")
@@ -298,6 +298,37 @@ class TestArchive(unittest.TestCase):
             "result"
         ]
         self.assertAlmostEqual(bounded["km"], 0.09, delta=0.005)
+
+    def test_card_gap_falls_back_to_clips_in_both_exports(self):
+        card, log = self.logged_card(duration=90, seconds=[*range(15), *range(75, 90)])
+        self.data("index", card)
+        log.rename(self.folder / "removed.txt")
+        stats = self.data("wrapped")["result"]
+        self.assertAlmostEqual(stats["card_log_km"], 0.28, delta=0.005)
+        self.assertAlmostEqual(stats["km"], stats["clip_km"], delta=0.001)
+        self.assertAlmostEqual(stats["km"], 0.89, delta=0.005)
+        self.assertEqual(stats["distance_source"], "card log + clips")
+        trip = self.data("trip-memory", "--album-only")["result"]
+        self.assertEqual(trip["route_source"], stats["distance_source"])
+        self.assertEqual(trip["recorded_km"], stats["km"])
+        self.assertTrue(stats["routes"])
+        self.assertEqual(self.data("wrapped", "--share")["result"]["routes"], [])
+
+    def test_trip_uses_verified_cache_and_honours_bounds(self):
+        card, log = self.logged_card()
+        first = self.data("trip-memory", card, "--album-only")["result"]
+        self.assertEqual(first["route_source"], "card log")
+        self.assertAlmostEqual(first["recorded_km"], 0.39, delta=0.005)
+        log.rename(self.folder / "removed.txt")
+        for bounds in [
+            (),
+            ("--drive", "1"),
+            ("--from", "2026-11-19 09:59:55", "--to", "2026-11-19 10:00:05"),
+        ]:
+            trip = self.data("trip-memory", "--album-only", *bounds)["result"]
+            stats = self.data("wrapped", *bounds)["result"]
+            self.assertEqual(trip["recorded_km"], stats["km"])
+            self.assertEqual(trip["route_source"], "card log")
 
     def test_wrapped_rejects_wrong_card_then_discovers_new_log(self):
         card, log = self.logged_card(lat=52)

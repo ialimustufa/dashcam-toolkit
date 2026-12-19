@@ -461,6 +461,31 @@ class TestCommands(unittest.TestCase):
         for f in (self.tmp / "out" / "trips-plain").glob("*.mp4"):
             self.assertEqual(stream_types(f), ["video", "audio"])
 
+    def test_join_reuse_respects_privacy_settings_and_modified_outputs(self):
+        src = sorted((self.card / "Normal" / "Front").glob("*.MP4"))[0]
+        out = self.out("trips-settings")
+        args = ["trips", src, "--no-gpx", "--out", out]
+        run(*args)
+        original = next(out.glob("*.mp4"))
+        self.assertEqual(stream_types(original), ["video", "audio", "subtitle"])
+        for flags, expected in [
+            (["--mute"], ["video", "subtitle"]),
+            (["--no-telemetry"], ["video", "audio"]),
+            (["--mute", "--no-telemetry"], ["video"]),
+        ]:
+            existing = set(out.glob("*.mp4"))
+            run(*args, *flags)
+            new, = set(out.glob("*.mp4")) - existing
+            self.assertEqual(stream_types(new), expected)
+            self.assertIn("skip", run(*args, *flags).stdout)
+        # A replaced file must never be advertised as a safe copy or overwritten.
+        shutil.copyfile(original, new)
+        existing = set(out.glob("*.mp4"))
+        run(*args, "--mute", "--no-telemetry")
+        safe, = set(out.glob("*.mp4")) - existing
+        self.assertEqual(stream_types(safe), ["video"])
+        self.assertEqual(stream_types(new), ["video", "audio", "subtitle"])
+
     def test_moment_across_clips(self):
         out = self.out("moments")
         r = run("moment", self.card, "--at", "2026-11-19 16:54:06", "--before", "3", "--after", "3", "--out", out)
@@ -843,6 +868,30 @@ copying.verified_copy(Path(sys.argv[2]), Path(sys.argv[3]), exclusive=True)
             self.assertEqual(app.main(["import", str(src.parent), str(lib), "--move"]), 1)
             self.assertIn("changed during import", warning.call_args.args[0])
         self.assertTrue(src.exists())
+
+    def test_move_rechecks_both_files_after_logging_checksums(self):
+        for existing in (False, True):
+            for change_source in (True, False):
+                with self.subTest(existing=existing, change_source=change_source):
+                    case = self.out(f"move-final-{existing}-{change_source}")
+                    src = case / "card" / "NO20261119-165401-000825F.MP4"
+                    lib = case / "library"
+                    dst = lib / "2026-11-19" / src.name
+                    make_clip(src)
+                    if existing:
+                        run("import", src.parent, lib)
+
+                    def log_then_change(*args):
+                        copying.append_checksums(*args)
+                        with (src if change_source else dst).open("ab") as f:
+                            f.write(b"new footage")
+
+                    with patch.object(importer, "append_checksums", side_effect=log_then_change), \
+                            patch.object(importer, "info") as log, patch.object(importer, "warn"):
+                        self.assertEqual(app.main(["import", str(src.parent), str(lib), "--move"]), 1)
+                    self.assertTrue(src.is_file())
+                    self.assertEqual(src.read_bytes().endswith(b"new footage"), change_source)
+                    self.assertNotIn("Next backup", str(log.call_args_list))
 
     def test_import_preserves_name_collisions(self):
         lib = self.out("import-clashes")

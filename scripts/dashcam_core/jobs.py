@@ -18,6 +18,7 @@ ARCHIVE = {"index", "wrapped", "trip-memory", "sunset", "postcard"}
 COMMANDS = ARCHIVE | {"trips", "moment", "film", "social", "trails", "sheet", "replay", "nearmiss"}
 ENTRY = Path(__file__).resolve().parents[1] / "dashcam.py"
 ACTIVE = "DASHCAM_JOB_CONTEXT"
+PARTIAL = 3  # A usable album was saved, but one or both requested films are missing.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
  id INTEGER PRIMARY KEY, command TEXT NOT NULL, args TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -150,11 +151,12 @@ def _finish(db, job, attempt, code, message):
     with db:
         db.execute(
             """UPDATE tasks SET status=CASE WHEN status='cancelling' THEN 'cancelled'
-                      WHEN ?=0 THEN 'succeeded' ELSE 'failed' END,
+                      WHEN ?=0 THEN 'succeeded'
+                      WHEN command='trip-memory' AND ?=? THEN 'partial' ELSE 'failed' END,
                percent=CASE WHEN ?=0 AND status='running' THEN 100 ELSE percent END,
                message=CASE WHEN status='cancelling' THEN 'Cancelled' ELSE ? END,
                exit_code=?, updated=? WHERE id=? AND attempt=? AND status IN ('queued','running','cancelling')""",
-            (code, code, message, code, time.time(), job, attempt),
+            (code, code, PARTIAL, code, message, code, time.time(), job, attempt),
         )
 
 
@@ -219,7 +221,9 @@ def _worker(root, job, attempt):
                 time.sleep(0.2)
             code = child.wait()
             message = "Complete"
-            if code:
+            if task["command"] == "trip-memory" and code == PARTIAL:
+                message = "Album saved. Check film warnings, reconnect originals if needed and resume."
+            elif code:
                 with _log(root, job, attempt).open("rb") as log:
                     log.seek(max(0, log.seek(0, os.SEEK_END) - 2048))
                     tail = log.read().decode("utf-8", "replace").strip().splitlines()
@@ -279,11 +283,11 @@ def _dispatch(a, root, db):
             reset = db.execute(
                 """UPDATE tasks SET status='queued',attempt=attempt+1,updated=?,percent=0,
                    exit_code=NULL,message='',output=CASE WHEN ? THEN NULL ELSE output END
-                   WHERE id=? AND status IN ('failed','cancelled','interrupted')""",
+                   WHERE id=? AND status IN ('failed','cancelled','interrupted','partial')""",
                 (time.time(), a.action == "retry", job),
             )
             if not reset.rowcount:
-                raise ValueError("Choose a failed, cancelled or interrupted job")
+                raise ValueError("Choose a partial, failed, cancelled or interrupted job")
             if a.action == "retry":
                 scratch = db.execute("SELECT scratch FROM tasks WHERE id=?", (job,)).fetchone()["scratch"]
                 db.execute("UPDATE tasks SET scratch=NULL WHERE id=?", (job,))

@@ -7,7 +7,6 @@ import sys
 
 from . import (
     cameras,
-    card_logs,
     common,
     drawing,
     editing,
@@ -227,11 +226,6 @@ def sunsets(db, a, frames, out):
 
 
 def recap(db, a, drives, frames, out):
-    jobs.progress(28, "Checking GPS logs")
-    # Older archives may have been indexed before GPSData files were supported.
-    roots = list(a.paths) or [row[0] for row in db.execute("SELECT path FROM libraries")]
-    roots.extend(c.path.parent for d in drives for c in d["trip"].clips if d["points"])
-    card_logs.remember(db, a.gps_log + card_logs.discover(roots, cameras.VIDEO_EXTS))
     stats = wrapped.recap(db, drives, frames, a)
     if not frames and (a.photos or a.stories or a.film or a.reel):
         raise ValueError("no photographs in range. Index frames or adjust your privacy filters")

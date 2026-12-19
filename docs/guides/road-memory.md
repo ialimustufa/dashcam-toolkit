@@ -155,7 +155,7 @@ Each recap includes an interactive page, `poster.png`, `wrapped.json` and `drive
 
 ### How far did you drive?
 
-A camera can overwrite the morning video while keeping the GPS log. On recorded days, Wrapped uses the verified 70mai log for the distance and route, including those earlier kilometres. Clip GPS fills in dates without a verified log and time outside the log window. To limit the recap to one outing, specify both timestamps. Using `--drive` keeps the estimate within the selected drive windows.
+A camera can overwrite the morning video while keeping the GPS log. On recorded days, Wrapped and Trip Memory both use verified 70mai logs for distance, including those earlier kilometres. The toolkit keeps verified fixes locally so they remain available after you remove the card. Clip GPS fills gaps within the log and covers time outside it. Overlapping intervals count once. To limit the recap to one outing, specify both timestamps. Using `--drive` keeps the estimate within the selected drive windows.
 
 `index`, `wrapped` and `import --remember` look for `GPSData*.txt` on the card and cache matching fixes in your private archive. If you saved the log separately, attach it once.
 

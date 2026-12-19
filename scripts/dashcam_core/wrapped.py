@@ -1,83 +1,22 @@
 """Coverage-aware statistics. All times are in the camera's local clock."""
 
 import datetime as dt
-from collections import Counter, defaultdict
+from collections import Counter
 
-from . import card_logs, gps, motion, solar, trip_route
-
-
-def intervals(clips, lo, hi):
-    merged = []
-    for c in sorted(clips, key=lambda x: x.start):
-        start, end = max(c.start, lo), min(c.end, hi)
-        if start >= end:
-            continue
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def log_distance(db, scoped, args, routes):
-    """Read whole recorded dates, or just the selected drive windows. Never bridge lost fixes."""
-    windows = []
-    dates = set()
-    for _, spans in scoped:
-        if args.drive:
-            windows.append((spans[0][0], spans[-1][1]))
-        for start, end in spans:
-            day = start.date()
-            while day <= (end - dt.timedelta(microseconds=1)).date():
-                dates.add(day)
-                day += dt.timedelta(days=1)
-    logged = defaultdict(list)
-    distance = 0
-    for lo, hi in windows or [(args.lo, args.hi)]:
-        days = sorted(day for day in dates if lo.date() <= day <= hi.date())
-        for track in card_logs.tracks(db, days, lo, hi):
-            pts = track.p
-            start, end = pts[0].time, pts[-1].time
-            if start == end:
-                continue
-            logged[start.date()].append((start, end))
-            distance += track.km[-1]
-            if args.share:
-                continue
-            route = []
-            stride = max(1, len(pts) // 700)
-            for i, point in enumerate(pts):
-                if i and not trip_route.connected(pts[i - 1], point):
-                    routes.append(route)
-                    route = []
-                if not route or i % stride == 0 or i == len(pts) - 1:
-                    route.append([round(point.lat, 5), round(point.lon, 5)])
-            if route:
-                routes.append(route)
-    return logged, distance
+from . import card_logs, motion, solar, trip_route
 
 
 def recap(db, drives, frames, args):
     tz = solar.zone(args.tz)
     days, hours, places, months = Counter(), Counter(), Counter(), Counter()
     light, speed, solar_days = Counter(), Counter(), {"sunrise": set(), "sunset": set()}
-    routes, rows = [], []
-    total = stopped = clip_km = fallback_km = covered = weekend = 0
-    fallback = False
-    scoped = []
+    rows = []
+    total = stopped = clip_km = covered = weekend = 0
     top = None
     harsh = Counter()
-    for d in drives:
-        trip = d["trip"]
-        if args.drive and trip.index not in args.drive:
-            continue
-        spans = intervals([c for c in trip.clips if c.kind in ("normal", "event")], args.lo, args.hi)
-        if spans:
-            scoped.append((d, spans))
-    if not scoped:
-        raise ValueError("no recorded drives in this range")
-    logged, card_km = log_distance(db, scoped, args, routes)
-    for d, spans in scoped:
+    scoped = trip_route.scope(drives, args)
+    route = card_logs.reconcile(db, scoped, args)
+    for d, spans, pts in scoped:
         trip = d["trip"]
         seconds = sum((b - a).total_seconds() for a, b in spans)
         total += seconds
@@ -91,35 +30,19 @@ def recap(db, drives, frames, args):
                 if a.weekday() >= 5:
                     weekend += length
                 a = end
-        # Walk the sorted coverage intervals once, even on drives with many gaps.
-        pts = []
-        span = 0
-        for point in d["points"]:
-            while span < len(spans) and point.time >= spans[span][1]:
-                span += 1
-            if span == len(spans):
-                break
-            if point.time >= spans[span][0]:
-                pts.append(point)
         km = 0
         start_coverage = covered
         cells = set()
-        route = []
-        previous_in_log = False
         for i, p in enumerate(pts):
             cell = (round(p.lat, 2), round(p.lon, 2))
             cells.add(cell)
             top = p.speed_kmh if top is None else max(top, p.speed_kmh)
-            in_log = any(start <= p.time <= end for start, end in logged.get(p.time.date(), ()))
             if i:
                 a = pts[i - 1]
                 elapsed = (p.time - a.time).total_seconds()
-                step = gps.haversine_km(a, p)
-                if 0 < elapsed <= 2 and step * 3600 / elapsed <= 300:
+                step = trip_route.clip_step(a, p)
+                if step is not None:
                     km += step
-                    if not (previous_in_log and in_log):
-                        fallback_km += step
-                        fallback = True
                     covered += elapsed
                     if a.speed_kmh < 1 and p.speed_kmh < 1:
                         stopped += elapsed
@@ -133,22 +56,6 @@ def recap(db, drives, frames, args):
                     light["day" if alt > 6 else "night" if alt < -6 else "twilight"] += elapsed
                     if -6 <= alt <= 6:
                         solar_days["sunrise" if morning else "sunset"].add(str(a.time.date()))
-                else:
-                    if route:
-                        routes.append(route)
-                    route = []
-            previous_in_log = in_log
-            if in_log and route:
-                routes.append(route)
-                route = []
-            if (
-                not args.share
-                and not in_log
-                and (not route or i % max(1, len(pts) // 350) == 0 or i == len(pts) - 1)
-            ):
-                route.append([round(p.lat, 5), round(p.lon, 5)])
-        if route:
-            routes.append(route)
         places.update(cells)
         for event in motion.find_manoeuvres(pts)[0]:
             harsh[event.kind] += 1
@@ -163,10 +70,8 @@ def recap(db, drives, frames, args):
                 "gps_samples": len(pts),
             }
         )
-    distance = card_km + fallback_km
-    source = "clips" if covered else None
-    if logged:
-        source = "card log + clips" if fallback else "card log"
+    distance = route.km
+    source = route.source
     dates = sorted(dt.date.fromisoformat(day) for day in days)
     streak = run = 1
     for a, b in zip(dates, dates[1:]):
@@ -214,7 +119,7 @@ def recap(db, drives, frames, args):
         "coverage": round(min(1, covered / total), 4),
         "distance_source": source,
         "clip_km": round(clip_km, 3) if covered else None,
-        "card_log_km": round(card_km, 3) if logged else None,
+        "card_log_km": round(route.card_km, 3) if route.has_card else None,
         "km": round(distance, 3) if source else None,
         "earth_percent": round(distance / 40075 * 100, 4) if source else None,
         "longest_seconds": max(r["seconds"] for r in rows),
@@ -236,7 +141,7 @@ def recap(db, drives, frames, args):
         "personality": persona,
         "reason": reason,
         "journeys": rows,
-        "routes": routes,
+        "routes": route.lines,
         "most_visited_cell": busiest,
         "scene_tags": {} if args.share else dict(highlights.most_common(6)),
     }

@@ -35,7 +35,9 @@ python3 scripts/dashcam.py jobs resume 1
 
 Cancellation asks the supervisor to stop the command and its encoders. Wait for `cancelled`. After a shutdown, the next jobs command marks a job `interrupted` if its supervisor has missed 90 seconds of updates.
 
-For a failed, cancelled or interrupted job, choose one way to continue.
+A `partial` Trip Memory job has saved the album but is missing at least one requested film. Check the warnings in the job log. If the originals were offline, reconnect them at the same path and run `jobs resume 1` with your job number. This updates the album and finishes the films in the same folder. An explicit `--album-only` request succeeds once the album is ready.
+
+For a partial, failed, cancelled or interrupted job, choose one way to continue.
 
 - **Resume** with `jobs resume 1` to keep the original output folder. Indexing reuses committed clips. Exports with checkpoints reuse completed steps whose files still match their recorded sizes and modification times. The active step starts over. Commands without checkpoints rerun.
 - **Retry** with `jobs retry 1` to discard the previous attempt's temporary workspace and checkpoints and run the original command again. Use this if you changed the source footage or archive. Normal output naming and archive caching still apply.

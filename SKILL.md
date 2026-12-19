@@ -171,7 +171,7 @@ Things move fast between frames: a car that cuts in can appear and disappear wit
 
 For large exports or indexing runs, use `python3 "$DASHCAM" jobs --memory DIR --json submit COMMAND ...`. Use the same jobs directory for `list`, `status ID`, `cancel ID`, `resume ID` and `retry ID`. Omit `--memory DIR` for the default archive. Keep imports, privacy operations and evidence packs in the foreground.
 
-Report the job number and check status until completion unless asked only to start it. A queued job has no finished output yet. On a failure check the attempt log. Use `resume` for unchanged inputs to reuse verified steps, or `retry` for a fresh export after changing inputs. Cancellation stops the running command and its encoders. Logs and intermediate files can contain sensitive footage and locations. Keep them private.
+Report the job number and check status until completion unless asked only to start it. A queued job has no finished output yet. A `partial` Trip Memory job saved the album but lacks one or both films. Check the warnings, reconnect missing originals and resume the job before reporting the full trip complete. On a failure check the attempt log. Use `resume` for unchanged inputs to reuse verified steps, or `retry` for a fresh export after changing inputs. Cancellation stops the running command and its encoders. Logs and intermediate files can contain sensitive footage and locations. Keep them private.
 
 ## Trip memories
 

@@ -215,6 +215,12 @@ def run(name, a):
             if name in ("wrapped", "trip-memory"):
                 frames = [f for f in frames if f["kind"] in ("normal", "event")]
             out = destination(name, a)
+            if name in ("wrapped", "trip-memory"):
+                jobs.progress(24, "Checking GPS logs")
+                roots = list(a.paths) or [row[0] for row in db.execute("SELECT path FROM libraries")]
+                roots.extend(c.path.parent for d in drives if d["points"] for c in d["trip"].clips)
+                logs = a.gps_log if name == "wrapped" else []
+                card_logs.remember(db, logs + card_logs.discover(roots, cameras.VIDEO_EXTS))
             if name == "trip-memory":
                 result = trip_memory.build(db, a, drives, frames, out)
             elif name == "wrapped":
@@ -250,6 +256,8 @@ def run(name, a):
                     )
                 elif not a.share:
                     common.info("Private edition. Use --share to omit source links, GPS and annotations.")
+            if name == "trip-memory" and not result["complete"] and jobs.is_active():
+                return jobs.PARTIAL
             return 0
     except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:
         raise common.DashcamError(str(exc)) from exc

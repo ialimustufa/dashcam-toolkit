@@ -77,13 +77,13 @@ class TestJobs(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def wait(self, job, status):
-        deadline = time.monotonic() + 15
+    def wait(self, job, status, timeout=15):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             row = self.cli("status", job)
             if row["status"] == status:
                 return row
-            if row["status"] in ("succeeded", "failed", "cancelled"):
+            if row["status"] in ("succeeded", "failed", "cancelled", "partial"):
                 self.fail(f"{row!r} {Path(row['log']).read_text()}")
             time.sleep(0.05)
         self.fail(f"Timed out waiting for job {job} to become {status}")
@@ -155,6 +155,33 @@ class TestJobs(unittest.TestCase):
         final = self.wait(job, "succeeded")
         self.assertTrue((self.root / "road.sqlite3").is_file())
         self.assertEqual(json.loads(Path(final["log"]).read_text())["clips"], 0)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_offline_trip_is_partial_and_resumes_in_place(self):
+        from test_dashcam import ffprobe_json, make_clip, stream_types
+
+        self.script = SCRIPT
+        card = self.root / "card"
+        make_clip(card / "NO20261219-113000-000001F.MP4", seconds=2, size="640x480")
+        self.wait(self.cli("submit", "index", card)["id"], "succeeded")
+        offline = card.rename(self.root / "unmounted")
+        job = self.cli("submit", "trip-memory")["id"]
+        partial = self.wait(job, "partial")
+        self.assertLess(partial["percent"], 100)
+        out = Path(partial["output"])
+        self.assertTrue((out / "index.html").exists())
+        self.assertFalse(json.loads((out / "memory.json").read_text())["complete"])
+        photo = out / "Scenic/01.jpg"
+        self.assertEqual(ffprobe_json(photo)["streams"][0]["width"], 480)
+        self.wait(self.cli("submit", "trip-memory", "--album-only")["id"], "succeeded")
+        offline.rename(card)
+        self.cli("resume", job)
+        final = self.wait(job, "succeeded", timeout=90)
+        self.assertEqual((final["output"], final["percent"]), (str(out), 100))
+        self.assertTrue(json.loads((out / "memory.json").read_text())["complete"])
+        self.assertEqual(ffprobe_json(photo)["streams"][0]["width"], 640)
+        for name in ("widescreen.mp4", "dashboard.mp4"):
+            self.assertEqual(stream_types(out / name), ["video"])
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
     def test_background_film_publishes_media_and_releases_workspace(self):

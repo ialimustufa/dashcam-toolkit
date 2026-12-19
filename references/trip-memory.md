@@ -6,7 +6,7 @@ When someone asks to make a trip memory or remember an outing, create the entire
 
 1. Check the mounted card, library and any existing Road Memory for the named trip. Identify the camera dates, destinations and drive legs, including the return and stops between legs. Scope to the requested outing. If two different trips still fit, ask which one.
 2. Reuse its archive or choose a local `--memory` directory for this trip. Keep the card read-only. Pass only matching clip files or folders to `index` because date filters apply to exports. Include the front and rear cameras. Leave raw video in place unless a backup was requested.
-3. Look for a 70mai `GPSData*.txt` log. If one covers the outing, give `trip-memory` that file with `--gps-log` and the exact trip window. Use camera-local timestamps and an exclusive end time. Use dates for whole days only. This can recover distance when clips have rolled off the card. Check the track against the known stops. For trips selected by drive number, use clip GPS instead. Describe distances as GPS estimates and flag missing legs.
+3. Look for a 70mai `GPSData*.txt` log. If one covers the outing, give `trip-memory` that file with `--gps-log` and the exact trip window. Use camera-local timestamps and an exclusive end time. Use dates for whole days only. This can recover distance when clips have rolled off the card. Check the track against the known stops. For trips selected by drive number, omit `--gps-log`. The toolkit automatically uses verified cached or discovered logs within each drive window and fills missing intervals from clip GPS. Describe distances as GPS estimates and flag missing legs.
 
 ## Choose the scenery yourself
 

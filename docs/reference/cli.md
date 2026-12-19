@@ -20,7 +20,7 @@ jobs [--memory DIR] [--json] list
 jobs [--memory DIR] [--json] status|cancel|resume|retry ID
 ```
 
-Run `index`, `wrapped`, `postcard`, `sunset`, `trip-memory`, `film`, `social`, `trails`, `trips`, `replay`, `moment`, `sheet` or `nearmiss` locally in the background. For example, `jobs --json submit film ~/Dashcam --length 60` returns a job ID. Check `jobs status ID` for progress, log and output location. A successful submission means the worker has been launched. Wait for `succeeded` to use the export.
+Run `index`, `wrapped`, `postcard`, `sunset`, `trip-memory`, `film`, `social`, `trails`, `trips`, `replay`, `moment`, `sheet` or `nearmiss` locally in the background. For example, `jobs --json submit film ~/Dashcam --length 60` returns a job ID. Check `jobs status ID` for progress, log and output location. A successful submission means the worker has been launched. Wait for `succeeded` to use the full export. A `partial` Trip Memory job saved its album but still needs one or both films. Check the log, reconnect any missing originals and run `jobs resume ID`.
 
 Use `cancel` to stop a running job, `resume` to reuse completed stages with unchanged inputs, and `retry` to start a new attempt from scratch. A cancelled or failed job can retain private intermediate media. Use the same jobs directory for each command. It defaults to `~/dashcam-memory/jobs/` and is separate from the exported files.
 
@@ -347,7 +347,7 @@ wrapped [PATHS] [--gps-log FILE] [--best N] [--film] [--reel] [--stories] [--pho
 
 Create an offline recap, poster, JSON statistics and CSV drive list. Select up to 12 highlights by default. Mixed-camera highlights lead with the front view and include at most two rear cuts. Use `--camera front` or `--camera rear` to restrict highlights without changing the statistics. Optional outputs include silent landscape and portrait films, vertical story cards and individual photos.
 
-Wrapped uses verified 70mai `GPSData*.txt` logs for distance and route shapes, including travel before the oldest surviving clip on a recorded day. It adds clip distances outside each day's log window. `index`, `import --remember` and `wrapped` cache matched fixes locally. For a log stored separately, pass `--gps-log FILE` to `index` or `wrapped`. Repeat the option for multiple files. Use `--from` and `--to` to isolate an outing, or `--drive` for only the selected drive windows.
+Wrapped and Trip Memory use verified 70mai `GPSData*.txt` logs for distance, including travel before the oldest surviving clip on a recorded day. Clip GPS fills gaps within and outside the log without counting overlapping time twice. `index`, `import --remember`, `trip-memory` and `wrapped` cache matched fixes locally. For a log stored separately, pass `--gps-log FILE` to `index` or `wrapped`. Repeat the option for multiple files. Use `--from` and `--to` to isolate an outing, or `--drive` for only the selected drive windows.
 
 In `wrapped.json`, `km` is the GPS estimate and `distance_source` tells you where it came from. The `card_log_km` and `clip_km` fields may overlap. Never add them together. The per-drive CSV, speed, daylight and GPS coverage describe recorded clips.
 

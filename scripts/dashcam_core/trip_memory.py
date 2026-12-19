@@ -38,8 +38,7 @@ def scenic(frames, limit):
             if first_pass and any(k["drive"] == f["drive"] for k in kept):
                 continue
             if any(
-                abs((k["time"] - f["time"]).total_seconds()) < 35
-                or math.dist(k["visual"], f["visual"]) < 125
+                abs((k["time"] - f["time"]).total_seconds()) < 35 or math.dist(k["visual"], f["visual"]) < 125
                 for k in kept
             ):
                 continue
@@ -147,15 +146,17 @@ def build(db, a, drives, frames, out):
             "no suitable photos. Check the trip range, index more frames or supply reviewed --picks"
         )
     drives = [d for d in drives if not a.drive or d["trip"].index in a.drive]
-    track = trip_route.embedded(drives, a.lo, a.hi)
-    route = track
+    scoped = trip_route.scope(drives, a)
+    track = trip_route.embedded(scoped)
+    explicit = None
     log_error = None
     if a.gps_log:
         try:
-            route = trip_route.card_log(a.gps_log, a.lo, a.hi, track)
-            card_logs.save(db, route.p)
+            explicit = trip_route.card_log(a.gps_log, a.lo, a.hi, track)
+            card_logs.save(db, explicit.p)
         except (OSError, ValueError) as exc:
             log_error = str(exc)
+    distance = card_logs.reconcile(db, scoped, a, timeline=not a.album_only, explicit=explicit)
     title = a.title or "The road we took"
     dates = sorted({f["time"].strftime("%Y-%m-%d") for f in index_frames})
     date = " – ".join(dict.fromkeys([dates[0], dates[-1]]))
@@ -169,8 +170,8 @@ def build(db, a, drives, frames, out):
         "films": [],
         "warnings": [],
         "scenes": [],
-        "route_source": "card log" if route is not track else ("clips" if route else None),
-        "recorded_km": round(route.km[-1], 1) if route else None,
+        "route_source": distance.source,
+        "recorded_km": round(distance.km, 3) if distance.source else None,
     }
 
     def warn(message):
@@ -182,7 +183,9 @@ def build(db, a, drives, frames, out):
     for i, f in enumerate(selected, 1):
         jobs.progress(25 + 20 * i / len(selected), f"Scenic photo {i}/{len(selected)}")
         name = f"Scenic/{i:02}.jpg"
-        with jobs.stage(f"scene-{i}-{f['id']}", out / name) as render:
+        # A cached thumbnail must be upgraded when the camera is reconnected on resume.
+        source = [Path(f["path"])] if f["path"] else []
+        with jobs.stage(f"scene-{i}-{f['id']}", out / name, *source) as render:
             if render:
                 try:
                     jpg = vision.capsule(f) if f["path"] else archive.preview(db, f)
@@ -210,10 +213,9 @@ def build(db, a, drives, frames, out):
             td = Path(temp)
             shots = plan(drives, selected, a.lo, a.hi, td)
             if not shots:
-                warn(
-                    "No usable original clips for the selected shots. Reconnect footage to make both films."
-                )
+                warn("No usable original clips for the selected shots. Reconnect footage to make both films.")
             else:
+                route = distance.track() or track
                 if not track:
                     warn("GPS unavailable. The dashboard shows the camera clock and scene progress only.")
                 if any(not p.rear for p, _ in shots):
@@ -222,9 +224,11 @@ def build(db, a, drives, frames, out):
                     for file in trip_films.render(shots, track, route, title, date, td, out):
                         data["films"].append(file.name)
                 except (OSError, ValueError) as exc:
-                    if jobs.is_active():
-                        raise
                     warn(f"Film render incomplete. {exc}")
+    data["complete"] = a.album_only or all(
+        name in data["films"] and (out / name).is_file() and (out / name).stat().st_size > 0
+        for name in ("widescreen.mp4", "dashboard.mp4")
+    )
     payload = json.dumps(data, ensure_ascii=True, indent=2)
     (out / "memory.json").write_text(payload, encoding="utf-8")
     template = Path(__file__).with_name("trip.html").read_text(encoding="utf-8")

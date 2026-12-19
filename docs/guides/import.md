@@ -95,7 +95,7 @@ Ctrl-C or a normal `kill` on macOS and Linux lets the toolkit remove the partial
 python3 scripts/dashcam.py import /Volumes/SDCARD ~/Dashcam --move
 ```
 
-`--move` deletes each file from the card **only after** its copy has been verified. It compares SHA-256 checksums even when size and modification time match, and checks that neither file changed after comparison. The same full comparison runs with `--move --dry-run` so the preview reflects what would be copied. A file that changes while it's being copied, such as one still being written, is neither saved nor deleted. Import it again once it's complete.
+`--move` deletes each file from the card **only after** its copy has been verified. It compares SHA-256 checksums even when size and modification time match, then rechecks both files after writing the checksum record, just before removal. If either file changed, the source stays on the card. Stop recording before you use `--move`. The same full comparison runs with `--move --dry-run` so the preview reflects what would be copied. A file that changes while it's being copied, such as one still being written, is neither saved nor deleted. Import it again once it's complete.
 
 !!! warning
     Many cameras want to format the card themselves. After `--move`, use the camera's own "format card" option rather than formatting it on your computer.

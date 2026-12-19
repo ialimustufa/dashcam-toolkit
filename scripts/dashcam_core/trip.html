@@ -57,7 +57,7 @@ const data=__TRIP__;
 const $=s=>document.querySelector(s);
 document.title=$('h1').textContent=data.title;
 $('#date').textContent=data.date;
-$('#stats').textContent=[data.recorded_km===null?'':data.recorded_km+' km recorded by GPS',data.photos+' photographs',data.films.length?data.films.length+' film'+(data.films.length>1?'s':''):''].filter(Boolean).join('    ·    ');
+$('#stats').textContent=[data.recorded_km===null?'':data.recorded_km.toFixed(1)+' km recorded by GPS',data.photos+' photographs',data.films.length?data.films.length+' film'+(data.films.length>1?'s':''):''].filter(Boolean).join('    ·    ');
 $('#count').textContent=data.photos+' photographs';
 $('#notes').textContent=data.warnings.join(' ');
 $('#cinema').hidden=!data.films.length;

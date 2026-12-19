@@ -52,6 +52,8 @@ Joined videos can't keep the camera's hidden GPS track (ffmpeg can't copy it). I
 
 Turn on subtitles in your player to see it: in QuickTime, **View > Subtitles**; in VLC, **Subtitle > Sub Track**. It's a separate track, so the video is still the camera's, untouched, and you can turn it off. The rear camera's video gets the front camera's GPS too. Use `--no-telemetry` to leave it out.
 
+Joined videos use `_muted` and `_no-telemetry` in their names when you request those options. The toolkit checks the inputs, settings and video tracks before reusing a join. Older exports stay in place, including any audio or location data they contain. To skip the separate route file as well, add `--no-gpx`. Check which files you select before sharing.
+
 ## The route
 
 `trips` also saves each drive's route as a `.gpx` file. Open it in [Google Earth](https://earth.google.com), [gpx.studio](https://gpx.studio), Strava, or any map app. Each point has the time, speed and heading. Use `--no-gpx` to skip it.
