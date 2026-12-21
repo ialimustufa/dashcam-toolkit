@@ -69,7 +69,7 @@ class TestInstaller(unittest.TestCase):
 
     def run_installer(self, *args):
         return subprocess.run(
-            [*self.args, *args], input=self.script, env=self.env, capture_output=True, timeout=15
+            [*self.args, *args], input=self.script, env=self.env, cwd=ROOT, capture_output=True, timeout=15
         )
 
     def test_with_ai_uses_local_source_when_agent_folder_is_skipped(self):
@@ -110,7 +110,10 @@ class TestInstaller(unittest.TestCase):
         (source / "SKILL.md").touch()
         (source / "scripts/dashcam.py").write_text("raise SystemExit('unexpected execution')")
         self.args = ["bash", "-s", "--", "--agent", "codex"]
-        self.assertEqual(self.run_installer("--no-ai").returncode, 0)
+        # Even inside a checkout, a piped installer has no local source without --from.
+        skipped = self.run_installer("--no-ai")
+        self.assertEqual(skipped.returncode, 0)
+        self.assertIn(b"Downloading", skipped.stdout)
         result = self.run_installer("--with-ai")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(b"CLIP", result.stderr)

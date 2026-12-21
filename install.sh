@@ -23,6 +23,8 @@
 main() {
   set -u
 
+  local script="$1"
+  shift
   local REPO="ialimustufa/dashcam-toolkit"
   local REF="main"
   local SKILL_NAME="dashcam-toolkit"
@@ -66,8 +68,8 @@ cline|Cline|.cline|.agents/skills
                    fi
                    ai="$1" ;;
       --dry-run)   dry=1 ;;
-      -h|--help)   sed -n '2,21p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'
-                   [ -n "${BASH_SOURCE[0]:-}" ] || echo "See https://ialimustufa.github.io/dashcam-toolkit/getting-started/install/"
+      -h|--help)   sed -n '2,21p' "${script:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'
+                   [ -n "$script" ] || echo "See https://ialimustufa.github.io/dashcam-toolkit/getting-started/install/"
                    return 0 ;;
       *) echo "Unknown option: $1 (try --help)" >&2; return 2 ;;
     esac
@@ -138,8 +140,8 @@ EOF
   if [ "$mode" = "install" ]; then
     if [ -n "$from" ]; then
       src="$from"
-    elif [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/SKILL.md" ]; then
-      src="$(dirname "${BASH_SOURCE[0]}")"   # run from inside a clone of the repo
+    elif [ -f "$script" ] && [ -f "$(dirname "$script")/SKILL.md" ]; then
+      src="$(dirname "$script")"   # run from inside a clone of the repo
     else
       tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t vartmp)"
       trap "rm -rf '$tmpdir'" EXIT
@@ -286,4 +288,6 @@ EOF
 }
 
 # Everything is inside main() so a partially downloaded script never runs.
-main "$@"
+# Read the script path outside the function. Some Bash versions give functions
+# defined on stdin a synthetic source name that resolves to the current directory.
+main "${BASH_SOURCE[0]:-}" "$@"
