@@ -153,6 +153,12 @@ curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/in
 curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/install.sh | bash -s -- --with-ai
 ```
 
+If every agent folder is skipped, for example because you use a Git checkout or symlink, the piped installer exits with an error for `--with-ai`. Run the following from a local Dashcam Toolkit checkout. It uses that checkout for CLIP setup and leaves managed symlinks and Git checkouts intact.
+
+```bash
+bash install.sh --from . --with-ai
+```
+
 ### Add it later or change your choice
 
 Run these from your checkout or the installed `dashcam-toolkit` folder. For Codex that is `~/.agents/skills/dashcam-toolkit`. The first command only shows status and storage.

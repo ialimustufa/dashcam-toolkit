@@ -72,6 +72,51 @@ class TestInstaller(unittest.TestCase):
             [*self.args, *args], input=self.script, env=self.env, capture_output=True, timeout=15
         )
 
+    def test_with_ai_uses_local_source_when_agent_folder_is_skipped(self):
+        # Record exactly which script would run, without installing a model.
+        python = self.home / "python3"
+        python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/calls"\n')
+        python.chmod(0o700)
+        calls = self.home / "calls"
+        link = self.entry.parents[1]
+        link.parent.mkdir(parents=True)
+        managed = self.home / "managed"
+        managed.mkdir()
+        link.symlink_to(managed)
+        clone = self.home / ".cursor/skills/dashcam-toolkit/.git"
+        clone.mkdir(parents=True)
+        for agent in ("codex", "cursor"):
+            with self.subTest(agent=agent):
+                self.args = ["bash", "-s", "--", "--from", str(ROOT), "--agent", agent]
+                result = self.run_installer("--with-ai")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(calls.exists(), result.stdout)
+                self.assertEqual(
+                    calls.read_text().splitlines(),
+                    [str(ROOT / "scripts/dashcam.py"), "setup-ai", "--install"],
+                )
+                calls.unlink()
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(clone.is_dir())
+
+    def test_with_ai_rejects_temporary_download_when_no_copy_installed(self):
+        # Simulate curl | bash from a local archive, with no network access.
+        (self.entry.parents[1] / ".git").mkdir(parents=True)
+        curl = self.home / "curl"
+        curl.write_text('#!/bin/sh\nexec tar -czf - -C "$HOME" source\n')
+        curl.chmod(0o700)
+        source = self.home / "source"
+        (source / "scripts").mkdir(parents=True)
+        (source / "SKILL.md").touch()
+        (source / "scripts/dashcam.py").write_text("raise SystemExit('unexpected execution')")
+        self.args = ["bash", "-s", "--", "--agent", "codex"]
+        self.assertEqual(self.run_installer("--no-ai").returncode, 0)
+        result = self.run_installer("--with-ai")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"CLIP", result.stderr)
+        self.assertIn(b"--from", result.stderr)
+        self.assertNotIn(b"unexpected execution", result.stderr)
+
     def test_noninteractive_flags_and_failure_preserve_core(self):
         for flags in [(), ("--no-ai",), ("--dry-run", "--with-ai"), ("--list",)]:
             self.assertEqual(self.run_installer(*flags).returncode, 0)

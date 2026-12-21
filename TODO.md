@@ -1,9 +1,10 @@
 # Roadmap
 
-[Version 3.1.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.0) is the latest release. Trip Memory creates a scenic album, a searchable recording index and two silent films. All four work without an AI model. Keep the source videos connected until rendering finishes.
+[Version 3.1.1](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.1) is the latest release. Trip Memory creates a scenic album, a searchable recording index and two silent films. All four work without an AI model. Keep the source videos connected until rendering finishes.
 
 | Version | Status | Focus |
 | --- | --- | --- |
+| 3.1.1 | Released | CLIP setup for skipped agent folders and restored sparse text recognition for road signs |
 | 3.1.0 | Released | Scenic albums, optional local visual search and more reliable reuse of recordings |
 | **3.2.0** | **Next** | Independent edits for the widescreen story and the vertical dashboard film |
 | 3.3.0 | Planned | Card detection, backup planning and storage estimates |

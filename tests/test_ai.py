@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from dashcam_core import addon, app, scenic_ai
@@ -30,6 +30,36 @@ def frame(n, drive=1):
         scene="bridge",
         scenic_score=10 + n,
     )
+
+
+class TestOCR(unittest.TestCase):
+    def setUp(self):
+        with patch("dashcam_core.deep.shutil.which", return_value="tesseract"):
+            self.engine = Deep(ocr=True)
+
+    @patch("dashcam_core.deep.subprocess.run")
+    def test_sparse_text_on_every_frame(self, run):
+        run.side_effect = [Mock(returncode=0, stdout=text) for text in (b"Lake\n Road\n", b"TOLL")]
+        images = [b"first", b"second"]
+        self.assertEqual(self.engine.frames(images), [("Lake Road", None), ("TOLL", None)])
+        command = ["tesseract", "stdin", "stdout", "--psm", "11"]
+        self.assertEqual(
+            run.call_args_list,
+            [call(command, input=image, check=False, capture_output=True) for image in images],
+        )
+
+    @patch("dashcam_core.deep.subprocess.run")
+    def test_tesseract_failure_preserves_last_300_characters(self, run):
+        run.return_value = Mock(returncode=1, stderr=b"x" * 310 + b"\xffMissing language data\n")
+        with self.assertRaises(ValueError) as error:
+            self.engine.frame(b"image")
+        self.assertEqual(str(error.exception), ("x" * 310 + "\ufffdMissing language data\n")[-300:])
+
+    @patch("dashcam_core.deep.subprocess.run")
+    def test_tesseract_failure_without_diagnostics(self, run):
+        run.return_value = Mock(returncode=1, stderr=b"")
+        with self.assertRaisesRegex(ValueError, "Tesseract failed"):
+            self.engine.frame(b"image")
 
 
 class TestAddon(unittest.TestCase):

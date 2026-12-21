@@ -63,7 +63,8 @@ python3 scripts/dashcam.py scan ~/Dashcam
 
 | Version | Highlights |
 | --- | --- |
-| [3.1.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.0) · latest release | Optional local CLIP ranking and visual search, up to 72 trip photos by default, chapter links, better reuse after card remounts and partial status for missing films. |
+| [3.1.1](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.1) · latest release | Fixes CLIP setup for Git checkouts and symlinks. Restores sparse text recognition for road signs and detailed Tesseract errors. |
+| [3.1.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.0) | Optional local CLIP ranking and visual search, up to 72 trip photos by default, chapter links, better reuse after card remounts and partial status for missing films. |
 | [3.0.1](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.0.1) | Safer imports and video reuse, consistent GPS distance estimates and resumable partial trip exports. |
 | [3.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.0.0) | Background jobs, checkpoints and camera adapters. |
 | [2.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v2.0.0) | Road Memory, searchable archives, scenic albums and dashboard films. |

@@ -99,10 +99,13 @@ class Deep:
             text = ""
             if self.ocr:
                 p = subprocess.run(
-                    ["tesseract", "stdin", "stdout"], input=jpeg, check=False, capture_output=True
+                    ["tesseract", "stdin", "stdout", "--psm", "11"],
+                    input=jpeg,
+                    check=False,
+                    capture_output=True,
                 )
                 if p.returncode:
-                    raise ValueError("Tesseract failed")
+                    raise ValueError(p.stderr.decode(errors="replace")[-300:] or "Tesseract failed")
                 text = " ".join(p.stdout.decode(errors="replace").split())
             result.append((text, struct.pack(f"<{len(vector)}f", *vector) if vector else None))
         return result

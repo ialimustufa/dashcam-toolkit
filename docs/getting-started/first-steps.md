@@ -7,7 +7,7 @@ python3 scripts/dashcam.py doctor
 ```
 
 ```text
-dashcam-toolkit 3.1.0
+dashcam-toolkit 3.1.1
 Python      3.13.1  ok
 ffmpeg      ok  (ffmpeg version 8.1)
 ffprobe     ok  (ffprobe version 8.1)

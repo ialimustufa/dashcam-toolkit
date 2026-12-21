@@ -234,8 +234,8 @@ EOF
   elif [ "$mode" = "uninstall" ]; then
     echo "Removed from $ok folder(s)."
   else
-    echo "Installed in $ok folder(s), $skipped skipped$([ "$failed" -eq 0 ] || echo ", $failed FAILED")." \
-         "Start a new agent session to pick it up."
+    echo "Installed in $ok folder(s), $skipped skipped$([ "$failed" -eq 0 ] || echo ", $failed FAILED")."
+    if [ "$ok" -gt 0 ]; then echo "Start a new agent session to pick it up."; fi
     if ! command -v python3 >/dev/null 2>&1 && ! command -v py >/dev/null 2>&1; then
       echo
       echo "Note: the skill needs Python 3.8 or newer, which isn't installed yet (https://www.python.org/downloads/)."
@@ -249,13 +249,27 @@ EOF
         *)      echo "  Install it with: winget install Gyan.FFmpeg  (or see https://ffmpeg.org/download.html)" ;;
       esac
     fi
+    if [ "$ai" = "--with-ai" ] && [ -z "$entry" ]; then
+      # A clone or symlink may have skipped every copy. Only fall back to a local source.
+      if [ -n "$tmpdir" ]; then
+        echo "CLIP setup failed. No agent folder was installed from the temporary download." >&2
+        echo "From a local dashcam-toolkit checkout, run bash install.sh --from . --with-ai" >&2
+        return 1
+      fi
+      entry="$src/scripts/dashcam.py"
+      echo "Using the local toolkit at $src for CLIP setup."
+    fi
     if [ -n "$entry" ] && [ "$ai" != "--no-ai" ]; then
       # All agent copies use the same model. Never read an answer from a piped script.
       local python="python3"
       if ! command -v python3 >/dev/null 2>&1; then python="py"; fi
       if [ "$ai" = "--with-ai" ]; then
         if ! "$python" "$entry" setup-ai --install </dev/null; then
-          echo "CLIP setup failed. The standard toolkit is still installed." >&2
+          if [ "$ok" -gt 0 ]; then
+            echo "CLIP setup failed. The standard toolkit is still installed." >&2
+          else
+            echo "CLIP setup failed using the local toolkit at $src." >&2
+          fi
           return 1
         fi
       elif [ -z "${CI:-}" ] && [ -t 1 ] && command -v "$python" >/dev/null 2>&1 && ( : </dev/tty ) 2>/dev/null; then

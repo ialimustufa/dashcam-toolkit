@@ -47,6 +47,8 @@ Explore the Lonavala clips in the Road Memory guide. Try the [dashboard film](gu
 
 [Trip Memory](guides/road-memory.md#trip-memories) combines a scenic slideshow, a widescreen film and a vertical dashboard film on a private page. Keep the recordings connected until both films finish. Use the separate index to find moments that didn’t make the album.
 
+**[Latest release · 3.1.1](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.1)** fixes [CLIP setup](getting-started/install.md#choose-during-installation) when every agent folder is skipped. It also restores [sparse text recognition](guides/road-memory.md#custom-models-and-text-recognition) for road signs and reports Tesseract’s error details.
+
 **[New in 3.1.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.0)** · The album can include up to 72 distinct photos by default. The installer offers [optional CLIP scene recognition](getting-started/install.md#optional-clip-add-on) for scenic ranking and visual search. It uses about **1.1 GB** on Apple Silicon including the model and packages. Allow **3 GB free** during setup. Press Enter to skip it.
 
 Version 3.1.0 also improves [video reuse after reconnecting a card](guides/trips.md) and reports incomplete films in the terminal and in [background jobs](guides/jobs.md). See [all releases](https://github.com/ialimustufa/dashcam-toolkit/releases) and the [roadmap](roadmap.md).

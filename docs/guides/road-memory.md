@@ -121,7 +121,11 @@ Automatic mode prefers Apple Silicon acceleration and retries on the CPU if the 
 
 ### Custom models and text recognition
 
-For visible signs, install [Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html) locally and use `index ~/Dashcam --ocr`. For semantic ranking, install PyTorch, Pillow and Transformers in the Python environment used by the CLI and supply a complete local [CLIP model and processor](https://huggingface.co/docs/transformers/model_doc/clip) with safetensors weights.
+For visible signs, install [Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html) locally and use `index ~/Dashcam --ocr`. The toolkit uses sparse text mode (`--psm 11`) to find words scattered across a frame. If recognition fails, the error includes up to the last 300 characters of Tesseract’s diagnostic message.
+
+To refresh text cached with version 3.1.0, reconnect the original footage and run `index ~/Dashcam --ocr --rebuild` with your usual archive and sampling options. Replace `~/Dashcam` with the folder you want to reprocess.
+
+For semantic ranking, install PyTorch, Pillow and Transformers in the Python environment used by the CLI and supply a complete local [CLIP model and processor](https://huggingface.co/docs/transformers/model_doc/clip) with safetensors weights.
 
 ```bash
 python3 scripts/dashcam.py index ~/Dashcam --deep --model ~/models/clip
