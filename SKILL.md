@@ -175,7 +175,9 @@ Report the job number and check status until completion unless asked only to sta
 
 ## Trip memories
 
-For a trip memory, automatically deliver **the scenic album, 16:9 cinematic film and 9:16 dashboard film** in a single private offline page with a separate searchable index. Follow [Trip memories](references/trip-memory.md) before rendering. Review real frames yourself, include every relevant leg, and omit stops, near-duplicates and filler. Keep the originals in place. Use `trip-memory` even when the user does not mention the videos. Respect explicit requests for fewer outputs. An ordinary backup, archive update or search keeps its own workflow.
+Optional local scenic ranking uses CLIP ViT-B/16. The installer offers it separately and defaults to skipping. Show `setup-ai` before an opt-in. Explain that the add-on uses about 1.1 GB on Apple Silicon including 603 MB of model files and packages. Allow 3 GB free for setup on Mac. Other platforms may need more. Only run `setup-ai --install` if the user requests installation. When enabled, use the automatic shortlist to guide visual review. Honour `--no-ai` and reviewed choices. For local semantic search, use `index --ai` and `ask --ai` with the same archive.
+
+For a trip memory, automatically deliver **the scenic album, 16:9 cinematic film and 9:16 dashboard film** in a single private offline page with a separate searchable index. Follow [Trip memories](references/trip-memory.md) before rendering. Build a generous album (up to 72 photos by default). Combine strong automatic suggestions with your own visual review of missing stretches, especially ghat climbs, lake reveals and the return. Group long trips into named chapters. Omit service stops, near-duplicates and filler. Keep the originals in place. Use `trip-memory` even when the user does not mention the videos. Respect explicit requests for fewer outputs. An ordinary backup, archive update or search keeps its own workflow.
 
 ## Road Memory 2.0
 

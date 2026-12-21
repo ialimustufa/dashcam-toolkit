@@ -8,15 +8,35 @@ scripts/dashcam.py        executable entry point
 scripts/dashcam_core/     media engine, archive, creative exports and CLI
   cameras/                camera profiles, discovery and adapter registry
   jobs.py                 local background workers and checkpoints
+  addon.py                opt-in CLIP setup and environment selection
+  scenic_ai.py            scenic scene scoring and candidate selection
+  ai-requirements.in      direct add-on dependencies
+  ai-requirements.txt     pinned packages with hashes
 references/               details the agent reads when needed
 tests/test_dashcam.py     end-to-end tests
 tests/test_archive.py     archive, privacy, solar and rendering tests
 tests/test_engine.py      independent library imports and package assets
 tests/test_cameras.py     adapter registration and GPS decoding
 tests/test_jobs.py        background exports, cancellation and resumption
+tests/test_install.py     optional setup, consent and noninteractive installs
+tests/test_ai.py          scene selection and local AI tests
 install.sh                the one-line installer
 docs/, mkdocs.yml         this site
 TODO.md                   roadmap
+```
+
+## Updating the optional add-on
+
+After changing `ai-requirements.in`, regenerate the lock file from the repository root and review the dependency and hash changes before committing both files.
+
+```bash
+uv pip compile --universal --generate-hashes --python-version 3.13 --only-binary=:all: -o scripts/dashcam_core/ai-requirements.txt scripts/dashcam_core/ai-requirements.in
+```
+
+Run the installer tests without downloading the model.
+
+```bash
+python3 -m unittest discover -s tests -p test_install.py -v
 ```
 
 ## Engine boundaries

@@ -2,7 +2,6 @@
 
 import datetime as dt
 import json
-import math
 from pathlib import Path
 
 from . import (
@@ -11,6 +10,7 @@ from . import (
     common,
     gallery,
     jobs,
+    scenic_ai,
     social,
     trip_films,
     trip_route,
@@ -19,31 +19,22 @@ from . import (
 
 
 def scenic(frames, limit):
-    """Conservative automatic shortlist. Never fill empty slots with rejected duplicates."""
-    candidates = [
-        f
-        for f in frames
-        if f["camera"] != "interior"
-        and "dark" not in f["tags"]
-        and (f["speed_kmh"] is None or f["speed_kmh"] >= 4)
-    ]
-    candidates = vision.front_per_drive(candidates)
-    candidates.sort(key=lambda f: ("Favourites" not in f["collections"], -f["score"]))
-    kept = []
-    # Give each drive a chance before a particularly contrasty stretch takes every slot.
-    for first_pass in (True, False):
-        for f in candidates:
-            if len(kept) >= limit:
-                break
-            if first_pass and any(k["drive"] == f["drive"] for k in kept):
-                continue
-            if any(
-                abs((k["time"] - f["time"]).total_seconds()) < 35 or math.dist(k["visual"], f["visual"]) < 125
-                for k in kept
-            ):
-                continue
-            kept.append(f)
-    return sorted(kept, key=lambda f: f["time"])
+    """Balance the model-free album across time, keeping distinct rear views too."""
+    static = scenic_ai.stops(frames)
+    candidates = []
+    for f in frames:
+        if (
+            f["camera"] == "interior"
+            or "dark" in f["tags"]
+            or f["id"] in static
+            or (f["speed_kmh"] is not None and f["speed_kmh"] < 4)
+        ):
+            continue
+        score = f["score"] + 10 * bool(f.get("capsule")) - 5 * (f["camera"] == "rear")
+        if "Favourites" in f["collections"]:
+            score += 100
+        candidates.append(dict(f, scene="road", scenic_score=score, original=f))
+    return [choice["original"] for choice in scenic_ai.select(candidates, limit)]
 
 
 def reviewed(frames, path):
@@ -61,6 +52,9 @@ def reviewed(frames, path):
         if not f:
             raise ValueError(f"unknown, repeated or out-of-scope frame {row['id']}")
         caption = row.get("caption", "")
+        chapter = row.get("chapter", "")
+        if not isinstance(chapter, str):
+            raise ValueError("use a text chapter name")
         factor = row.get("factor")
         film = row.get("film", True)
         if (
@@ -69,7 +63,7 @@ def reviewed(frames, path):
             or (factor is not None and (type(factor) is not int or not 1 <= factor <= 5))
         ):
             raise ValueError("use a text caption, boolean film and optional integer factor from 1 to 5")
-        result.append(dict(f, caption=caption, factor=factor, film=film))
+        result.append(dict(f, caption=caption, chapter=chapter.strip(), factor=factor, film=film))
     return result
 
 
@@ -133,12 +127,22 @@ def plan(drives, selected, lo, hi, td):
 def build(db, a, drives, frames, out):
     frames = [f for f in frames if f["camera"] != "interior"]
     index_frames = frames
+    analysis = None
+    fallback = None
     if a.collection:
         frames = [f for f in frames if a.collection in f["collections"]]
     if a.picks:
         selected = reviewed(frames, a.picks)[: a.best]
     elif a.collection:
         selected = sorted(frames, key=lambda f: f["time"])[: a.best]
+    elif a.model:
+        try:
+            selected, analysis = scenic_ai.rank(db, frames, a, drives)
+        except (OSError, RuntimeError, ValueError) as exc:
+            if not getattr(a, "automatic_ai", False):
+                raise ValueError(f"AI selection failed. {exc}") from exc
+            fallback = f"Local AI unavailable. Using standard selection. {exc}"
+            selected = scenic(frames, a.best)
     else:
         selected = scenic(frames, a.best)
     if not selected:
@@ -174,10 +178,15 @@ def build(db, a, drives, frames, out):
         "recorded_km": round(distance.km, 3) if distance.source else None,
     }
 
+    if analysis:
+        data["ai"] = analysis
+
     def warn(message):
         data["warnings"].append(message)
         common.warn(message)
 
+    if fallback:
+        warn(fallback)
     if log_error:
         warn(f"Skipping card log. {log_error}")
     for i, f in enumerate(selected, 1):
@@ -198,8 +207,10 @@ def build(db, a, drives, frames, out):
         data["scenes"].append(
             {
                 "id": f["id"],
+                **({"scene": f["scene"], "rank": f["scenic_score"]} if analysis else {}),
                 "image": name,
                 "caption": f.get("caption") or f["note"],
+                **({"chapter": f["chapter"]} if f.get("chapter") else {}),
                 "time": str(f["time"])[:19],
                 "camera": f["camera"],
             }

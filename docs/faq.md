@@ -2,11 +2,15 @@
 
 ## Does it reduce the quality?
 
-No. Joining, cutting and stripping copy the camera's video exactly; nothing is re-encoded. The one exception is `privacy --blur-stamp`, which has to redraw the picture. See [How it works](reference/how-it-works.md).
+Joins, lossless cuts and audio removal preserve the original compressed video. Films and `privacy --blur-stamp` render new video frames. See [how it works](reference/how-it-works.md).
 
 ## Does it upload my footage anywhere?
 
-No. Everything runs on your computer. There's no account and no network access, except the installer downloading the tool from GitHub, and the map on a [replay page](guides/replay.md), which your browser loads from Esri (turn it off with `--no-map`).
+The toolkit processes recordings and CLIP searches locally. Installation downloads the toolkit from GitHub. Opting into CLIP downloads the model and its dependencies. A [replay page](guides/replay.md) can request map tiles from Esri for the displayed area. Use `--no-map` to disable them. If you use an AI agent to review footage, check what that agent sends to its provider.
+
+## Do I need CLIP for Trip Memory?
+
+No. Press Enter at the installer prompt to keep standard photo selection, both films and the index. The [optional add-on](getting-started/install.md#optional-clip-add-on) adds scenic ranking and search by description or example image. It uses about 1.1 GB on Apple Silicon. Allow 3 GB free for setup.
 
 ## Which dashcams does it work with?
 

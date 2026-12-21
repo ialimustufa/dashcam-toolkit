@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import cameras, common, gps, jobs, trips, vision
+from .fingerprints import samples, signature, snapshot
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS libraries(path TEXT PRIMARY KEY, options TEXT);
@@ -34,6 +35,9 @@ CREATE TABLE IF NOT EXISTS frames(
 CREATE TABLE IF NOT EXISTS embeddings(
  model TEXT, frame TEXT REFERENCES frames(id), vector BLOB NOT NULL,
  PRIMARY KEY(model,frame)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS embedding_inputs(
+ model TEXT, frame TEXT, digest BLOB NOT NULL, PRIMARY KEY(model,frame),
+ FOREIGN KEY(model,frame) REFERENCES embeddings(model,frame) ON DELETE CASCADE) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS by_frame ON frames(clip,offset);
 CREATE TABLE IF NOT EXISTS observations(frame TEXT PRIMARY KEY, body TEXT);
 
@@ -58,18 +62,12 @@ def open_db(root):
     return db
 
 
-def signature(path):
-    st = path.stat()
-    return f"{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_dev}:{st.st_ino}"
-
-
 def identity(c):
     # A catalog key, never a substitute for evidence hashes or verified_copy.
-    digest = hashlib.sha256(f"{c.start}:{c.camera}:{c.kind}:{c.size}".encode())
-    with c.path.open("rb") as f:
-        for pos in sorted({0, max(0, c.size // 2 - 32768), max(0, c.size - 65536)}):
-            f.seek(pos)
-            digest.update(f.read(65536))
+    size = c.size
+    digest = hashlib.sha256(f"{c.start}:{c.camera}:{c.kind}:{size}".encode())
+    for block in samples(c.path, size):
+        digest.update(block)
     return digest.hexdigest()[:24]
 
 
@@ -81,12 +79,26 @@ def stored_clip(row, path):
     return c
 
 
+def store_embedding(db, model, frame, vector, image):
+    db.execute("INSERT OR REPLACE INTO embeddings VALUES(?,?,?)", (model, frame, vector))
+    db.execute(
+        "INSERT OR REPLACE INTO embedding_inputs VALUES(?,?,?)",
+        (model, frame, hashlib.sha256(image).digest()),
+    )
+
+
 def index_clip(db, path, seconds, deep, rebuild):
+    before = snapshot(path)
     sig = signature(path)
     row = db.execute(
-        "SELECT c.* FROM clips c JOIN locations l ON c.id=l.clip WHERE l.path=? AND signature=?",
-        (str(path), sig),
+        "SELECT c.*,l.signature FROM clips c JOIN locations l ON c.id=l.clip WHERE l.path=?",
+        (str(path),),
     ).fetchone()
+    if row and row["signature"] != sig:
+        if not rebuild and legacy_match(path, row["signature"], row):
+            db.execute("UPDATE locations SET signature=? WHERE path=?", (sig, str(path)))
+        else:
+            row = None
     mode = deep.key if deep else "standard"
     if (
         row
@@ -147,20 +159,24 @@ def index_clip(db, path, seconds, deep, rebuild):
             offsets |= existing
         else:
             offsets -= existing
-        for offset in sorted(offsets):
-            features, jpeg = vision.sample(path, offset, bool(deep))
-            fid = f"{cid}-{round(offset * 1000)}"
-            ocr, vector = deep.frame(jpeg) if deep else ("", None)
-            db.execute(
-                """INSERT INTO frames(id,clip,offset,features,jpeg,ocr) VALUES(?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE SET features=excluded.features, jpeg=excluded.jpeg,
-                   ocr=CASE WHEN ? THEN excluded.ocr ELSE frames.ocr END""",
-                (fid, cid, offset, json.dumps(features), jpeg, ocr, bool(deep and deep.ocr)),
-            )
-            if vector is not None:
-                db.execute("INSERT OR REPLACE INTO embeddings VALUES(?,?,?)", (deep.model_id, fid, vector))
+        ordered = sorted(offsets)
+        size = deep.batch_size if deep else 1
+        for start in range(0, len(ordered), size):
+            batch = ordered[start : start + size]
+            samples = [vision.sample(path, offset, bool(deep)) for offset in batch]
+            rows = deep.frames([jpeg for _, jpeg in samples]) if deep else [("", None)] * len(samples)
+            for offset, (features, jpeg), (ocr, vector) in zip(batch, samples, rows):
+                fid = f"{cid}-{round(offset * 1000)}"
+                db.execute(
+                    """INSERT INTO frames(id,clip,offset,features,jpeg,ocr) VALUES(?,?,?,?,?,?)
+                       ON CONFLICT(id) DO UPDATE SET features=excluded.features, jpeg=excluded.jpeg,
+                       ocr=CASE WHEN ? THEN excluded.ocr ELSE frames.ocr END""",
+                    (fid, cid, offset, json.dumps(features), jpeg, ocr, bool(deep and deep.ocr)),
+                )
+                if vector is not None:
+                    store_embedding(db, deep.model_id, fid, vector, jpeg)
         db.execute("UPDATE clips SET cadence=?, analysis=? WHERE id=?", (cadence, mode, cid))
-    if signature(path) != sig:
+    if snapshot(path) != before:
         raise ValueError("source changed during indexing, retry when recording stops")
     return cid, True
 
@@ -235,15 +251,15 @@ def prune(db, mb):
     """Drop only reproducible preview blobs of online files. Keep descriptors and personal selections."""
     limit = int(mb * 1024**2)
     used = stats(db)["preview_bytes"]
-    rows = db.execute("""SELECT f.id,length(f.jpeg),l.path,l.signature FROM frames f JOIN locations l ON l.clip=f.clip
+    rows = db.execute("""SELECT f.id,length(f.jpeg),l.path,l.signature,l.clip FROM frames f JOIN locations l ON l.clip=f.clip
                          WHERE f.jpeg IS NOT NULL AND f.id NOT IN (SELECT frame FROM collections)
                          ORDER BY f.rowid""")
     seen = set()
     with db:
-        for fid, size, path, sig in rows:
+        for fid, size, path, sig, cid in rows:
             if used <= limit:
                 break
-            if fid in seen or not available(path, sig):
+            if fid in seen or not available(path, sig, db, cid):
                 continue
             db.execute("UPDATE frames SET jpeg=NULL WHERE id=?", (fid,))
             used -= size
@@ -253,9 +269,23 @@ def prune(db, mb):
     return len(seen)
 
 
-def available(path, sig):
+def legacy_match(path, sig, row):
+    """Old signatures lack samples. Verify the original clip ID before accepting a remount."""
+    if not sig or sig.count(":") != 4 or row is None:
+        return False
+    st = path.stat()
+    return sig.startswith(f"{st.st_size}:{st.st_mtime_ns}:") and identity(stored_clip(row, path)) == row["id"]
+
+
+def available(path, sig, db=None, cid=None):
     try:
-        return signature(Path(path)) == sig
+        path = Path(path)
+        if sig and sig.startswith("v2:"):
+            return signature(path) == sig
+        if db is None:
+            return False
+        row = db.execute("SELECT * FROM clips WHERE id=?", (cid,)).fetchone()
+        return legacy_match(path, sig, row)
     except OSError:
         return False
 
@@ -277,13 +307,13 @@ def instant(stamp):
 
 
 def load(db, ids=None, gap=5, *, full_track=False, bounds=None):
-    """Recompute drive boundaries from cheap catalog data. No video opens here."""
+    """Recompute drive boundaries without probing or decoding video."""
     sources, active = {}, {}
     for path, sig, cid in db.execute("SELECT path,signature,clip FROM locations"):
         if ids is not None and cid not in ids:
             continue
         sources[cid] = path
-        if available(path, sig):
+        if available(path, sig, db, cid):
             active[cid] = path
     clips, keys = [], {}
     for row in db.execute("SELECT * FROM clips ORDER BY start"):

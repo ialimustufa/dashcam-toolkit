@@ -14,4 +14,4 @@ def terminate(signum, frame):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, terminate)
-    sys.exit(main())
+    sys.exit(main(launcher=__file__))

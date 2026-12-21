@@ -3,6 +3,7 @@
 import datetime as dt
 import hashlib
 import json
+import os
 import shutil
 import struct
 import sys
@@ -28,6 +29,7 @@ from dashcam_core import (
     archive,
     ffmpeg,
     gps,
+    jobs,
     memory,
     motion,
     solar,
@@ -98,6 +100,8 @@ class TestArchive(unittest.TestCase):
         shutil.copytree(self.master, self.mem)
 
     def cli(self, *args, check=True):
+        if args[0] == "trip-memory" and "--ai" not in args:
+            args = (*args, "--no-ai")  # Independent of the user’s optional model installation.
         return run(*args, "--memory", self.mem, check=check)
 
     def data(self, *args):
@@ -106,7 +110,18 @@ class TestArchive(unittest.TestCase):
     def test_trip_memory_both_cuts_and_scoped_archive(self):
         results = self.data("ask", "--camera", "front", "--from", "2026-11-19", "--to", "2026-11-19")
         picks = self.folder / "picks.json"
-        picks.write_text(json.dumps([{"id": results[0]["id"], "caption": "Hill </script>", "factor": 1}]))
+        picks.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": results[0]["id"],
+                        "caption": "Hill </script>",
+                        "chapter": "Ghat </script>",
+                        "factor": 1,
+                    }
+                ]
+            )
+        )
         args = (
             "trip-memory",
             "--from",
@@ -121,12 +136,15 @@ class TestArchive(unittest.TestCase):
             self.out,
         )
         result = self.data(*args)["result"]
+        self.assertTrue(result["complete"])
         self.assertEqual(result["films"], ["widescreen.mp4", "dashboard.mp4"])
         self.assertEqual(result["warnings"], [])
         self.assertEqual(result["route_source"], "clips")
         self.assertEqual(result["photos"], 1)
         self.assertTrue((self.out / "Scenic/01.jpg").is_file())
         self.assertNotIn("Hill </script>", (self.out / "index.html").read_text())
+        self.assertEqual(result["scenes"][0]["chapter"], "Ghat </script>")
+        self.assertNotIn("Ghat </script>", (self.out / "index.html").read_text())
         self.assertNotIn("2026-11-10", (self.out / "archive.html").read_text())
         for name, dims in zip(result["films"], [(1920, 1080), (1080, 1920)]):
             streams = ffprobe_json(self.out / name)["streams"]
@@ -137,6 +155,52 @@ class TestArchive(unittest.TestCase):
         self.assertNotEqual(self.cli(*args, "--share", check=False).returncode, 0)
         self.assertNotEqual(self.cli(*args, "--to", "2026-11-10", check=False).returncode, 0)
 
+    def test_ai_refines_within_bounds_and_reuses_frames(self):
+        src = self.folder / "NO20261115-123000-000109F.MP4"
+        make_clip(src, seconds=12)
+        from dashcam_core import app, scenic_ai
+
+        class LocalModel:
+            device = "cpu"
+            batch_size = 2
+            model_id = "sample"
+
+            def vectors(self, items, text=False):
+                if text:
+                    return [[1.0, 0.0] if item == scenic_ai.VIEWS["cables"] else [0.0, 1.0] for item in items]
+                return [[1.0, 0.0] for _ in items]
+
+        args = [
+            "trip-memory",
+            "--from",
+            "2026-11-15",
+            "--memory",
+            str(self.mem),
+            "--model",
+            "local",
+            "--album-only",
+            "--to",
+            "2026-11-15T12:30:04",
+            "--out",
+            str(self.out),
+        ]
+        self.cli("index", src)
+        replacement = src.with_suffix(".new")
+        shutil.copy2(src, replacement)
+        replacement.replace(src)
+        with patch.object(scenic_ai, "Deep", return_value=LocalModel()):
+            self.assertEqual(app.main(args), 0)
+            self.assertEqual(app.main(args), 0)
+        first = json.loads((self.out / "memory.json").read_text())
+        again = json.loads((self.folder / "output-2/memory.json").read_text())
+        self.assertEqual(first["scenes"], again["scenes"])
+        self.assertEqual(first["ai"]["refined"], 1)
+        self.assertEqual(first["ai"]["encoded"], 2)
+        self.assertEqual(again["ai"]["reused"], 2)
+        self.assertEqual(again["ai"]["encoded"], 0)
+        self.assertEqual(again["ai"]["refined"], 0)
+        self.assertEqual(first["scenes"][0]["scene"], "bridge")
+
     def test_trip_no_gps_and_offline(self):
         path = self.folder / "NO20261115-123000-000109F.MP4"
         make_clip(path, seconds=2)
@@ -146,10 +210,33 @@ class TestArchive(unittest.TestCase):
         self.assertIsNone(result["recorded_km"])
         self.assertIn("GPS unavailable", result["warnings"][0])
         path.rename(path.with_suffix(".offline"))
-        result = self.data(*args)["result"]
+        partial = self.cli(*args, "--json", check=False)
+        self.assertEqual(partial.returncode, jobs.PARTIAL)
+        export = json.loads(partial.stdout)
+        self.assertTrue((Path(export["directory"]) / "index.html").is_file())
+        result = export["result"]
+        self.assertFalse(result["complete"])
         self.assertEqual(result["films"], [])
         self.assertTrue(result["photos"])
         self.assertIn("Reconnect", result["warnings"][-1])
+        self.assertTrue(self.data(*args, "--album-only")["result"]["complete"])
+
+    def test_foreground_trip_partial_after_second_film_fails(self):
+        from dashcam_core import app, trip_films
+
+        def render(shots, track, route, title, date, td, out):
+            wide = out / "widescreen.mp4"
+            wide.write_bytes(b"completed first film")
+            yield wide
+            raise ValueError("dashboard encoder failed")
+
+        args = ["trip-memory", "--no-ai", "--memory", str(self.mem), "--out", str(self.out)]
+        with patch.object(trip_films, "render", render):
+            self.assertEqual(app.main(args), jobs.PARTIAL)
+        result = json.loads((self.out / "memory.json").read_text())
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["films"], ["widescreen.mp4"])
+        self.assertIn("dashboard encoder failed", result["warnings"][-1])
 
     def test_repeat_and_resume_skip_decode(self):
         with patch.object(ffmpeg, "probe", side_effect=AssertionError("cache miss")), patch.object(
@@ -163,6 +250,40 @@ class TestArchive(unittest.TestCase):
                 db.close()
         self.assertEqual(self.data("index", "--resume")["reused"], 10)
         self.assertEqual(self.data("index", "--verify")["integrity"], "ok")
+
+    def test_archive_remount_and_legacy_signatures(self):
+        src = self.folder / "NO20261115-123000-000109F.MP4"
+        make_clip(src)
+        self.cli("index", src)
+        before = src.stat()
+        old_sig = (
+            f"{before.st_size}:{before.st_mtime_ns}:{before.st_ctime_ns}:{before.st_dev}:{before.st_ino}"
+        )
+        sig = archive.signature(src)
+        replacement = src.with_suffix(".new")
+        shutil.copy2(src, replacement)
+        replacement.replace(src)
+        self.assertEqual(archive.signature(src), sig)
+        self.assertTrue(archive.available(src, sig))
+        db = archive.open_db(self.mem)
+        self.addCleanup(db.close)
+        name = str(src.resolve())
+        cid = db.execute("SELECT clip FROM locations WHERE path=?", (name,)).fetchone()[0]
+        with db:
+            db.execute("UPDATE locations SET signature=? WHERE path=?", (old_sig, name))
+        self.assertEqual(self.data("index", "--verify")["missing_or_changed"], [])
+        self.assertEqual(archive.load(db, {cid})[0]["active"][cid], name)
+        with patch.object(ffmpeg, "probe", side_effect=AssertionError("unnecessary probe")):
+            self.assertEqual(archive.update(db, [src])[1]["reused"], 1)
+        self.assertEqual(
+            db.execute("SELECT signature FROM locations WHERE path=?", (name,)).fetchone()[0], sig
+        )
+        with src.open("r+b") as f:
+            f.write(b"xxxx")
+        os.utime(src, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertFalse(archive.available(src, sig))
+        self.assertFalse(archive.available(src, old_sig, db, cid))
+        self.assertEqual(self.data("index", "--verify")["missing_or_changed"], [name])
 
     def test_rollback_interrupted_clip(self):
         db = archive.open_db(self.folder / "interrupted")
@@ -455,7 +576,8 @@ class TestArchive(unittest.TestCase):
             ocr=True,
             model_id="mock",
             model=True,
-            frame=lambda jpeg: ("TOLL", struct.pack("<2f", 0.6, 0.8)),
+            batch_size=16,
+            frames=lambda images: [("TOLL", struct.pack("<2f", 0.6, 0.8)) for _ in images],
             vector=lambda text: [1.0, 0.0],
         )
         try:
@@ -497,9 +619,17 @@ class TestArchive(unittest.TestCase):
 
 
 class TestTripSelection(unittest.TestCase):
+    def test_chapter_must_be_text(self):
+        with tempfile.TemporaryDirectory() as folder:
+            picks = Path(folder) / "picks.json"
+            picks.write_text('[{"id":"a","chapter":3}]')
+            with self.assertRaisesRegex(ValueError, "chapter"):
+                trip_memory.reviewed([{"id": "a"}], picks)
+
     def test_no_stopped_or_repeated_frames(self):
         def scene(t, speed, value):
             return {
+                "id": str(t),
                 "time": dt.datetime(2026, 1, 1) + dt.timedelta(seconds=t),
                 "drive": 1,
                 "score": 60,

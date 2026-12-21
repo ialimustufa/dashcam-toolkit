@@ -77,7 +77,11 @@ def index(db, a):
     for paths, seconds, deep in actions:
         ffmpeg.require_ffmpeg()
         ids, summary = archive.update(
-            db, paths, 0 if a.lite else seconds, Deep(a.model, a.ocr) if deep else None, a.rebuild
+            db,
+            paths,
+            0 if a.lite else seconds,
+            Deep(a.model, a.ocr, device=a.device, batch_size=a.batch_size) if deep else None,
+            a.rebuild,
         )
         indexed.update(ids)
         for k, v in summary.items():
@@ -91,7 +95,9 @@ def index(db, a):
     if a.verify:
         processed["integrity"] = db.execute("PRAGMA integrity_check").fetchone()[0]
         processed["missing_or_changed"] = [
-            r[0] for r in db.execute("SELECT path,signature FROM locations") if not archive.available(*r)
+            path
+            for path, sig, cid in db.execute("SELECT path,signature,clip FROM locations")
+            if not archive.available(path, sig, db, cid)
         ]
     result = dict(archive.stats(db), **processed)
     if result["saved_searches"]:
@@ -122,7 +128,9 @@ def ask(db, a, drives, frames):
         raise ValueError(
             "a direct excerpt contains the camera stamp. Export privately and use privacy --blur-stamp"
         )
-    results = memory.search(db, frames, a, Deep(a.model) if a.model else None)
+    results = memory.search(
+        db, frames, a, Deep(a.model, device=a.device, batch_size=a.batch_size) if a.model else None
+    )
     if not results and not a.save:
         if a.json:
             print("[]")
@@ -251,12 +259,16 @@ def run(name, a):
                         f"{result['coverage']:.0%} of recorded time has clip GPS."
                     )
                 if name == "trip-memory":
-                    common.info(
-                        f"{result['photos']} photos and {len(result['films'])} films. Private GPS album."
-                    )
+                    films = len(result["films"])
+                    if result["complete"]:
+                        common.info(f"{result['photos']} photos and {films} films. Private GPS album.")
+                    else:
+                        common.info(
+                            f"Partial trip memory. Saved {result['photos']} photos and {films} of 2 films."
+                        )
                 elif not a.share:
                     common.info("Private edition. Use --share to omit source links, GPS and annotations.")
-            if name == "trip-memory" and not result["complete"] and jobs.is_active():
+            if name == "trip-memory" and not result["complete"]:
                 return jobs.PARTIAL
             return 0
     except (ValueError, OSError, sqlite3.Error, OverflowError) as exc:

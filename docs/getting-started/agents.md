@@ -8,7 +8,9 @@ You can also call it by name: `/dashcam-toolkit` in Claude Code, or `$dashcam-to
 
 | You say | The agent runs |
 |---|---|
-| *"Back up my dashcam card to ~/Dashcam and empty the card"* | `import /Volumes/SDCARD ~/Dashcam --move` |
+| *"Back up my dashcam card to ~/Dashcam"* | `import /Volumes/SDCARD ~/Dashcam` |
+| *"Make a memory of our lake drive with both films"* | `trip-memory` with reviewed photos and the selected dates |
+| *"Show me what the optional scenic ranking would download"* | `setup-ai` previews the add-on without installing it |
 | *"Join yesterday's drives into single videos"* | `trips ~/Dashcam/2026-11-19` |
 | *"Get the clip from 4:57 pm, 30 seconds either side"* | `moment ... --at "16:57"` |
 | *"Find when the white bus cut me off"* | `sheet ~/Dashcam/2026-11-19`, looks at the sheets, zooms in with `--every 1`, then `moment` |

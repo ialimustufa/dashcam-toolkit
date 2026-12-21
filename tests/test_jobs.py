@@ -165,7 +165,7 @@ class TestJobs(unittest.TestCase):
         make_clip(card / "NO20261219-113000-000001F.MP4", seconds=2, size="640x480")
         self.wait(self.cli("submit", "index", card)["id"], "succeeded")
         offline = card.rename(self.root / "unmounted")
-        job = self.cli("submit", "trip-memory")["id"]
+        job = self.cli("submit", "trip-memory", "--no-ai")["id"]
         partial = self.wait(job, "partial")
         self.assertLess(partial["percent"], 100)
         out = Path(partial["output"])
@@ -173,7 +173,7 @@ class TestJobs(unittest.TestCase):
         self.assertFalse(json.loads((out / "memory.json").read_text())["complete"])
         photo = out / "Scenic/01.jpg"
         self.assertEqual(ffprobe_json(photo)["streams"][0]["width"], 480)
-        self.wait(self.cli("submit", "trip-memory", "--album-only")["id"], "succeeded")
+        self.wait(self.cli("submit", "trip-memory", "--album-only", "--no-ai")["id"], "succeeded")
         offline.rename(card)
         self.cli("resume", job)
         final = self.wait(job, "succeeded", timeout=90)

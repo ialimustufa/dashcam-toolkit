@@ -54,6 +54,10 @@ Turn on subtitles in your player to see it: in QuickTime, **View > Subtitles**; 
 
 Joined videos use `_muted` and `_no-telemetry` in their names when you request those options. The toolkit checks the inputs, settings and video tracks before reusing a join. Older exports stay in place, including any audio or location data they contain. To skip the separate route file as well, add `--no-gpx`. Check which files you select before sharing.
 
+Keep the hidden `.join.json` receipt beside each video. Running `trips` again with the same footage, settings and output folder should print `skip` after a card remount or a Finder tag change. If the joined video's file details change, the toolkit checks its full SHA-256 checksum once and refreshes the receipt on a match.
+
+An older receipt upgrades automatically when its original checks still pass. If those checks already fail, the old receipt has no checksum to verify the video. The toolkit preserves the old file and writes a numbered copy with a new receipt. Later runs can reuse that copy.
+
 ## The route
 
 `trips` also saves each drive's route as a `.gpx` file. Open it in [Google Earth](https://earth.google.com), [gpx.studio](https://gpx.studio), Strava, or any map app. Each point has the time, speed and heading. Use `--no-gpx` to skip it.

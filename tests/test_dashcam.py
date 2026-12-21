@@ -37,6 +37,7 @@ from dashcam_core import (
     gps,
     health,
     importer,
+    joining,
     motion,
     privacy,
     telemetry,
@@ -460,6 +461,64 @@ class TestCommands(unittest.TestCase):
         run("trips", self.card, "--out", self.out("trips-plain"), "--camera", "rear", "--no-telemetry")
         for f in (self.tmp / "out" / "trips-plain").glob("*.mp4"):
             self.assertEqual(stream_types(f), ["video", "audio"])
+
+    def test_join_survives_remount_and_metadata_changes(self):
+        root = self.tmp / "remounted"
+        root.mkdir()
+        src = root / "NO20261119-165401-000109F.MP4"
+        make_clip(src)
+        out = self.out("remounted")
+        args = ["trips", src, "--no-gpx", "--out", out]
+        run(*args)
+        original, = out.glob("*.mp4")
+        receipt = out / f".{original.name}.join.json"
+        self.assertNotIn(str(src), receipt.read_text())
+        # Recreate both directory entries with the original timestamps but fresh inodes.
+        for path in [src, original]:
+            replacement = root / "replacement"
+            shutil.copy2(path, replacement)
+            os.replace(replacement, path)
+        self.assertIn("skip", run(*args).stdout)
+        self.assertEqual(list(out.glob("*.mp4")), [original])
+        with patch.object(joining, "sha256_file", side_effect=AssertionError("rehashing unchanged join")):
+            self.assertEqual(app.main(list(map(str, args))), 0)
+        # A different MP4 with the same size, mtime and stream types cannot reuse the receipt.
+        def edit(path):
+            stat = path.stat()
+            with path.open("r+b") as file:
+                file.seek(stat.st_size // 2)
+                byte = file.read(1)[0]
+                file.seek(-1, 1)
+                file.write(bytes([byte ^ 1]))
+            os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+        edit(original)
+        altered = original.read_bytes()
+        run(*args)
+        self.assertEqual(original.read_bytes(), altered)
+        self.assertEqual(len(list(out.glob("*.mp4"))), 2)
+        edit(src)
+        run(*args)
+        self.assertEqual(len(list(out.glob("*.mp4"))), 3)
+        self.assertIn("skip", run(*args).stdout)
+
+    def test_legacy_join_upgrades_only_on_exact_match(self):
+        src = self.tmp / "NO20261119-165401-000110F.MP4"
+        make_clip(src)
+        out = self.out("old-receipt")
+        args = ["trips", src, "--no-gpx", "--no-telemetry", "--out", out]
+        run(*args)
+        video, = out.glob("*.mp4")
+        receipt = out / f".{video.name}.join.json"
+        clip = cameras.parse_clip(src)
+        legacy = joining._recipe([(clip, 0.0, clip.duration)], False, None, False, legacy=True)
+        receipt.write_text(json.dumps([legacy, joining.snapshot(video)]))
+        self.assertIn("skip", run(*args).stdout)
+        self.assertEqual(json.loads(receipt.read_text())["version"], 2)
+        receipt.write_text(json.dumps(["unverifiable", joining.snapshot(video)]))
+        run(*args)
+        self.assertEqual(len(list(out.glob("*.mp4"))), 2)
+        self.assertEqual(json.loads(receipt.read_text())[0], "unverifiable")
 
     def test_join_reuse_respects_privacy_settings_and_modified_outputs(self):
         src = sorted((self.card / "Normal" / "Front").glob("*.MP4"))[0]

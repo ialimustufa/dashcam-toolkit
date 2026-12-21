@@ -10,18 +10,18 @@ hide:
 
 # Your dashcam footage, <span>finally useful.</span>
 
-Whole drives with your speed on screen, the moment something happened (even if you can only describe it), the near misses your camera didn't save, a replay of every drive on a map, a short film of a road trip, a vertical video for social media, light trails from night drives, a searchable memory of what each drive passed, evidence packs for your insurer, a health check for the card, and clips that are safe to share. Ask your AI agent in plain words, or run it yourself.
+Join the clips on your card into whole drives. Find an incident by time or by sight. Turn a road trip into a scenic album, a searchable index and two films. Work locally from the terminal or ask your agent in plain language.
 
 [Get started](getting-started/install.md){ .md-button .md-button--primary }
-[See the guides](guides/trips.md){ .md-button }
+[Command examples](reference/examples.md){ .md-button }
 
 `curl -fsSL https://raw.githubusercontent.com/ialimustufa/dashcam-toolkit/main/install.sh | bash`
 
 <ul class="dt-facts">
-  <li><strong>Lossless</strong>: the camera's video, bit for bit</li>
-  <li><strong>Local</strong>: nothing is uploaded</li>
-  <li><strong>17 AI agents</strong>: Claude Code, Codex, Cursor and more</li>
-  <li><strong>One file</strong>: Python + ffmpeg</li>
+  <li><strong>Lossless joins</strong></li>
+  <li><strong>Local processing</strong></li>
+  <li><strong>17 supported agents</strong></li>
+  <li><strong>Optional CLIP</strong></li>
 </ul>
 
 </div>
@@ -41,7 +41,17 @@ Explore the Lonavala clips in the Road Memory guide. Try the [dashboard film](gu
 </div>
 </div>
 
-## It finds things for you
+## Make a trip memory
+
+> Make a memory of the lake drive. Include the ghat roads and the bridges. Leave the original footage on the card.
+
+[Trip Memory](guides/road-memory.md#trip-memories) combines a scenic slideshow, a widescreen film and a vertical dashboard film on a private page. Keep the recordings connected until both films finish. Use the separate index to find moments that didn’t make the album.
+
+**[New in 3.1.0](https://github.com/ialimustufa/dashcam-toolkit/releases/tag/v3.1.0)** · The album can include up to 72 distinct photos by default. The installer offers [optional CLIP scene recognition](getting-started/install.md#optional-clip-add-on) for scenic ranking and visual search. It uses about **1.1 GB** on Apple Silicon including the model and packages. Allow **3 GB free** during setup. Press Enter to skip it.
+
+Version 3.1.0 also improves [video reuse after reconnecting a card](guides/trips.md) and reports incomplete films in the terminal and in [background jobs](guides/jobs.md). See [all releases](https://github.com/ialimustufa/dashcam-toolkit/releases) and the [roadmap](roadmap.md).
+
+## Explore the toolkit
 
 <div class="grid cards" markdown>
 
@@ -204,24 +214,14 @@ Ask your agent:
 
 > I copied my dashcam card to ~/Desktop/dash-cam. Join each drive into one video, and tell me how fast I was going when the emergency clip was saved.
 
-Or run it yourself:
+For terminal workflows, start with the [command examples](reference/examples.md) or look up a flag in the [full reference](reference/cli.md).
 
-```bash
-python3 scripts/dashcam.py scan ~/Desktop/dash-cam
-python3 scripts/dashcam.py trips ~/Desktop/dash-cam
-python3 scripts/dashcam.py moment ~/Desktop/dash-cam --at "2026-11-19 16:57:05"
-```
+## What happens to your recordings
 
-## Why it's different
+**Video quality.** Joining and cutting copy the compressed video directly. Creative films and blurred stamps require new video frames. [How it works](reference/how-it-works.md)
 
-**It doesn't re-encode.** Joining and cutting copy the camera's compressed video as it is, so the picture is identical, down to the bit, and a 9-minute drive is joined in about 2 seconds. The tests prove it by comparing video packet checksums. Only the films and a blurred stamp make new pictures.
+**Originals.** Standard imports copy and verify recordings. Moving or replacing originals requires an explicit option. [Evidence packs](guides/evidence-pack.md) include original files and checksums.
 
-**It reads what the maker's app reads.** Many dashcams hide a GPS track inside each file. dashcam-toolkit decodes it, so you get speed, heading and route without the maker's app: as subtitles in your videos, on a map replay, and as GPX for Google Earth, Strava or any map.
+**Privacy.** The toolkit processes footage locally. Downloads, online replay maps and any agent you use have separate network requirements. [Privacy and setup FAQ](faq.md#does-it-upload-my-footage-anywhere)
 
-**It finds what you didn't save.** The G-sensor misses most close calls. dashcam-toolkit finds hard braking and swerves in the GPS track, and an AI agent can look through the footage itself to find the moment you describe.
-
-**It treats footage as evidence.** Your originals are never changed unless you explicitly ask. Every copy is checksum-verified, and evidence packs include untouched originals and a `SHA256SUMS` file anyone can check.
-
-**It stays on your computer.** No account, no upload, no cloud. The core tools use Python and FFmpeg.
-
-<p style="margin-top: 2rem"><a class="md-button md-button--primary" href="getting-started/install/">Install it</a></p>
+[Install the toolkit](getting-started/install.md){ .md-button .md-button--primary }

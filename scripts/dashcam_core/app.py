@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
-from . import __version__, cli, jobs
+from . import __version__, addon, cli, jobs
 from .cli import above_zero, count_above_zero
 from .common import OUTPUT_DIR_NAME, DashcamError
 from .diagnostics import cmd_doctor, cmd_scan
@@ -381,6 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", help=f"output folder (default: {OUTPUT_DIR_NAME}/light-trails)")
     sp.set_defaults(func=cmd_trails)
 
+    addon.register(sub)
     cli.register(sub)
     jobs.register(sub)
 
@@ -403,13 +404,14 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Optional[Sequence[str]] = None, *, launcher=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
         return 2
     try:
+        addon.configure(args, launcher)
         return args.func(args) or 0
     except (DashcamError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

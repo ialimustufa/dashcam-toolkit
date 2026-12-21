@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 from .common import human_dur, human_size, info, warn
-from .copying import publish_new
+from .copying import publish_new, sha256_file
 from .editing import (
     Pieces,
     concat_files,
@@ -21,22 +21,22 @@ from .editing import (
     keyframe_before,
 )
 from .ffmpeg import media_duration, probe
+from .fingerprints import signature, snapshot
 from .gps import GpsPoint
 from .telemetry import Timeline, subtitle_args, telemetry_srt
 from .trips import Trip
 
 
-def _stamp(path):
-    st = path.stat()
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
-
-
-def _recipe(run, mute, points, share):
+def _recipe(run, mute, points, share, *, legacy=False):
     """Keep source paths and telemetry out of the receipt, including on shared exports."""
     digest = hashlib.sha256(repr((mute, share, points is not None)).encode())
     for clip, start, end in run:
-        digest.update(os.fsencode(clip.path.resolve()))
-        digest.update(repr((_stamp(clip.path), clip.start, start, end)).encode())
+        if legacy:
+            digest.update(os.fsencode(clip.path.resolve()))
+            stamp = list(snapshot(clip.path))
+        else:
+            stamp = signature(clip.path)
+        digest.update(repr((stamp, clip.start, start, end)).encode())
     if not share:
         for point in points or ():
             digest.update(repr(point).encode())
@@ -53,7 +53,44 @@ def _streams_match(path, muted, subtitles):
     )
 
 
-def _target(folder, stem, suffix, recipe, muted, subtitles):
+def _record(path, recipe, current):
+    digest = sha256_file(path)
+    if snapshot(path) != current:
+        raise OSError(f"{path.name} changed while checking the joined video")
+    return dict(version=2, recipe=recipe, hint=list(current), sha256=digest)
+
+
+def _verified_receipt(saved, path, recipe, legacy_recipe):
+    """Return the original record on a fast hit, a refreshed record after verification, or None."""
+    current = snapshot(path)
+    if isinstance(saved, list):
+        # A v1 receipt has no content digest. Never guess when its exact match is lost.
+        return _record(path, recipe, current) if saved == [legacy_recipe(), list(current)] else None
+    if not isinstance(saved, dict) or saved.get("version") != 2 or saved.get("recipe") != recipe:
+        return None
+    digest = saved.get("sha256")
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    # A metadata change invalidates only the fast path, never the video itself.
+    if saved.get("hint") == list(current):
+        return saved
+    record = _record(path, recipe, current)
+    return record if record["sha256"] == digest else None
+
+
+def _refresh(receipt, saved, record):
+    """Upgrade only our matching receipt. Read-only exports can still be reused."""
+    try:
+        with tempfile.TemporaryDirectory(dir=receipt.parent, prefix=".join-") as td:
+            temp = Path(td) / "receipt.json"
+            temp.write_text(json.dumps(record), encoding="utf-8")
+            if not receipt.is_symlink() and json.loads(receipt.read_text(encoding="utf-8")) == saved:
+                os.replace(temp, receipt)
+    except (OSError, ValueError) as exc:
+        warn(f"Could not refresh {receipt.name}. {exc}")
+
+
+def _target(folder, stem, suffix, recipe, muted, subtitles, legacy_recipe):
     """Preserve unknown, modified and legacy outputs. Only reuse a verified match."""
     n = 1
     while True:
@@ -64,7 +101,10 @@ def _target(folder, stem, suffix, recipe, muted, subtitles):
         if path.is_file() and not path.is_symlink() and not receipt.is_symlink():
             try:
                 saved = json.loads(receipt.read_text(encoding="utf-8"))
-                if saved == [recipe, _stamp(path)] and _streams_match(path, muted, subtitles):
+                record = _verified_receipt(saved, path, recipe, legacy_recipe)
+                if record and _streams_match(path, muted, subtitles):
+                    if record is not saved:
+                        _refresh(receipt, saved, record)
                     return path, receipt, True
             except (OSError, ValueError):
                 pass
@@ -109,7 +149,12 @@ def join_drive(
         if not share:
             stem += ("_muted" if mute else "") + ("_no-telemetry" if points is None else "")
         ending = ("_share" if share else "") + ext
-        recipe = _recipe(run, mute, points, share)
+        try:
+            recipe = _recipe(run, mute, points, share)
+        except OSError as exc:
+            warn(f"Could not check the source footage. {exc}")
+            failures += 1
+            continue
         whole = [not share and t0 < 0.05 and t1 > c.duration - 0.05 for c, t0, t1 in run]
         starts = [t0 if share else 0.0 if w else keyframe_before(c, t0) for (c, t0, _), w in zip(run, whole)]
         timeline, offset = [], 0.0
@@ -120,7 +165,15 @@ def join_drive(
         subtitles = bool(
             points and not share and subtitle_args(Path(stem + ending)) and telemetry_srt(timeline, points)
         )
-        out, receipt, reuse = _target(out_dir, stem, ending, recipe, mute or share, subtitles)
+        out, receipt, reuse = _target(
+            out_dir,
+            stem,
+            ending,
+            recipe,
+            mute or share,
+            subtitles,
+            lambda: _recipe(run, mute, points, share, legacy=True),
+        )
         name = out.name
         if reuse:
             info(f"  skip  {name} (already exists)")
@@ -165,8 +218,9 @@ def join_drive(
                 os.utime(staged, (ts, ts))
                 publish_new(staged, out)
                 try:
+                    record = _record(out, recipe, snapshot(out))
                     with receipt.open("x", encoding="utf-8") as file:
-                        json.dump([recipe, _stamp(out)], file)
+                        json.dump(record, file)
                 except OSError as exc:
                     warn(f"Could not save join settings for {name}. {exc}")
         if ok:

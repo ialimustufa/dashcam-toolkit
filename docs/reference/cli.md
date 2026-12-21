@@ -1,5 +1,7 @@
 # Command line
 
+For ready-to-run workflows see [command examples](examples.md). The [Bash installer](../getting-started/install.md#optional-clip-add-on) handles `--with-ai` and `--no-ai` at installation time.
+
 ```text
 python3 scripts/dashcam.py <command> [options]
 ```
@@ -10,7 +12,7 @@ On Windows, use `py` instead of `python3`. Every command has `--help`, and `--ve
 
 **Output.** Results go into `dashcam-output/<task>/` next to the footage, unless you give `--out`. How existing files are handled depends on the command.
 
-**Exit code.** 0 means success; 1 means something failed (the reason is printed).
+**Exit codes.** A successful command returns 0. A failure normally returns 1. `trip-memory` returns 3 when the album was saved but at least one requested film is missing. The JSON result still includes the output directory, completed films and warnings. A successful `--album-only` export returns 0.
 
 ## jobs
 
@@ -285,10 +287,22 @@ Light trails: night traffic as a long-exposure photo, and a vertical and a horiz
 | `--gap MIN` | Default 5. |
 | `--out DIR` | Default `dashcam-output/light-trails`. |
 
+## setup-ai
+
+```text
+setup-ai [--prompt | --install | --disable | --enable]
+```
+
+With no flags, show CLIP ViT-B/16 features, storage and installation status. `--prompt` asks in a terminal and defaults to skipping. It preserves an existing installation. `--install` installs and enables the add-on directly. `--disable` and `--enable` change automatic trip ranking without removing files or downloading again.
+
+Setup requires `uv` and `curl` and verifies pinned package and model hashes. Allow at least 3 GB free during setup on a Mac. The add-on uses about 1.1 GB on Apple Silicon including 603 MB of model files and packages, excluding Python and shared caches. Other platforms may need more.
+
+On `index`, `ask` and `trip-memory`, use `--ai` for the installed add-on or `--model DIR` for an existing local CLIP environment. Choose `--device auto|mps|cpu` and `--batch-size N` (1–64, default 16). Automatic processing tries Apple GPU first and falls back to CPU. Index and search require an explicit model choice for AI. Reuse the same archive and model for both.
+
 ## index
 
 ```text
-index [PATHS] [--every SECONDS] [--lite | --deep] [--ocr] [--model DIR]
+index [PATHS] [--every SECONDS] [--lite | --deep] [--ocr] [--ai | --model DIR]
       [--status] [--resume] [--rebuild] [--verify] [--cache-mb MB] [--gps-log FILE]
 ```
 
@@ -297,7 +311,7 @@ Build or inspect `~/dashcam-memory/road.sqlite3`. Every archive command accepts 
 ## ask
 
 ```text
-ask [WORDS ...] [--like PHOTO] [--model DIR] [--limit N] [--gallery] [--clip]
+ask [WORDS ...] [--like PHOTO] [--ai | --model DIR] [--limit N] [--gallery] [--clip]
     [--save NAME | --saved NAME] [--id ID] [--note TEXT] [--capsule]
     [--add-to NAME | --favorite] [--remove-from NAME]
 ```
@@ -329,13 +343,14 @@ Save up to five ranked sunset photos by default. Choose the camera time zone. `-
 
 ```text
 trip-memory [PATHS] [--from DATE] [--to DATE] [--drive N ...] [--title TITLE]
+            [--ai | --no-ai | --model DIR] [--device auto|mps|cpu] [--batch-size N]
             [--picks FILE] [--collection NAME] [--best N] [--album-only]
             [--gps-log FILE] [--memory DIR] [--out DIR] [--every SECONDS] [--json]
 ```
 
-Build a private offline `index.html` with up to 24 scenic JPEGs, `widescreen.mp4` and `dashboard.mp4`. The searchable `archive.html` covers the selected trip. Date bounds include both days. A timestamp upper bound is exclusive. Supplying paths indexes those files before filtering the export. For a full library, scope the trip with dates or drive IDs.
+Build a private offline `index.html` with up to 72 scenic JPEGs by default (adjust with `--best N`), `widescreen.mp4` and `dashboard.mp4`. The searchable `archive.html` covers the selected trip. Date bounds include both days. A timestamp upper bound is exclusive. Supplying paths indexes those files before filtering the export. For a full library, scope the trip with dates or drive IDs.
 
-Use `--picks` for a reviewed JSON list of frame IDs from `ask --json` or objects such as `{"id":"FRAME_ID","caption":"The ridge","factor":1,"film":true}`. Album order follows the list. The films use up to 12 chronological highlights. A saved `--collection` limits photo choices. Without either option the tool ranks distinct moving views by visual quality. Use `--album-only` to omit video. The optional 70mai V02 `--gps-log` needs explicit start and end bounds and matching clip GPS. It cannot be combined with drive numbers.
+Use `--picks` for a reviewed JSON list of frame IDs from `ask --json` or objects such as `{"id":"FRAME_ID","caption":"The ridge","chapter":"Ghat roads","factor":1,"film":true}`. Album order follows the list. Give consecutive photos the same optional `chapter` name to add a heading and a jump link. Set `--best` high enough to include all reviewed picks. The films use up to 12 chronological highlights. A saved `--collection` limits photo choices. Without either option the tool ranks distinct moving views. The enabled add-on also compares landscape and obstruction descriptions and samples nearby footage. Use `--no-ai` for standard ranking. Use `--album-only` to omit video. The optional 70mai V02 `--gps-log` needs explicit start and end bounds and matching clip GPS. It cannot be combined with drive numbers.
 
 Read `memory.json` for the delivered files, warnings and recorded GPS estimate. Without online clips, available photos and previews still work. Without a GPS track the dashboard shows the camera clock and scenes. This private export includes locations and does not accept `--share`.
 

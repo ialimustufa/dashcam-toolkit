@@ -1,9 +1,8 @@
 site_name: dashcam-toolkit
 site_url: https://ialimustufa.github.io/dashcam-toolkit/
 site_description: >-
-  Turn a dashcam's SD card into something useful: whole drives, the exact moment something happened,
-  evidence packs, GPS routes and speed, and clips that are safe to share. Lossless, local, and works
-  with Claude Code, Codex, Cursor and other AI agents.
+  Back up dashcam recordings, join drives, find incidents and turn trips into scenic albums,
+  searchable archives and films. Run locally with Python and FFmpeg, with optional CLIP scene recognition.
 repo_url: https://github.com/ialimustufa/dashcam-toolkit
 repo_name: ialimustufa/dashcam-toolkit
 edit_uri: edit/main/docs/
@@ -116,6 +115,7 @@ nav:
       - Drive log and GPS routes: guides/drive-log.md
       - Share footage privately: guides/privacy.md
   - Reference:
+      - Command examples: reference/examples.md
       - Command line: reference/cli.md
       - How it works: reference/how-it-works.md
       - Camera formats: reference/cameras.md

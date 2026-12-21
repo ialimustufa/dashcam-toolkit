@@ -1,4 +1,4 @@
-# Road Memory 2.0
+# Road Memory
 
 Keep a searchable archive of your drives, make a postcard from one second of footage or turn a year of recordings into Dashcam Wrapped. Everything runs locally. The basic workflow needs Python 3.8+, FFmpeg and ffprobe.
 
@@ -35,7 +35,7 @@ Ask the skill to “make a trip memory” for an outing. It reviews the scenery 
 python3 scripts/dashcam.py trip-memory --from 2026-11-19 --to 2026-11-19 --title "The lake road"
 ```
 
-The standalone command uses visual similarity, speed and timing to shortlist photos. For editorial control, supply reviewed frame IDs with [`--picks`](../reference/cli.md#trip-memory). Both cuts aim for 45 seconds and run shorter on sparse trips. They use silent original footage. The dashboard pairs matching rear video with the front camera and derives the speed, G-force estimate, chart and route from GPS. No map service is needed.
+The standalone command selects up to 72 distinct views by default. It spreads selections across drives and ten-minute stretches before filling remaining spaces by score. Change the limit with `--best N`. Short trips can have fewer photos. For editorial control, supply reviewed frame IDs with [`--picks`](../reference/cli.md#trip-memory). Both cuts aim for 45 seconds and run shorter on sparse trips. They use silent original footage. The dashboard pairs matching rear video with the front camera and derives the speed, G-force estimate, chart and route from GPS. No map service is needed.
 
 Keep the output folder together. Open `index.html` to switch films, browse or save photos, and search the recording index. Keep the card or library connected through rendering. A trip memory preserves selected moments and does not back up the original videos.
 
@@ -85,7 +85,41 @@ python3 scripts/dashcam.py postcard --collection "Coastal drives" --best 5
 
 A **capsule** keeps a full-resolution JPEG with the bottom strip cropped. A preview can still produce a smaller source image offline. If both are missing, only the searchable record remains. A muted clip uses up to six seconds on either side of the match and requires the video. Saved searches store the words, and indexing reports their match counts.
 
-### Optional recognition
+## Optional local AI
+
+The [3.1 installer](../getting-started/install.md#optional-clip-add-on) offers CLIP once per interactive install if it is missing. Press Enter to continue with the standard album and films. You can add CLIP later.
+
+The [OpenAI CLIP ViT-B/16 model](https://huggingface.co/openai/clip-vit-base-patch16/tree/main) compares photos with descriptions. It can favour a lake, a wooded bend, a cable-stayed span, an arch or a lit bridge. A dark underpass, a queue or a garage sign counts against a photo. The selection also considers speed, obstructions and similarity between cameras. Review the results before naming a specific place.
+
+| What to allow for | Estimate |
+| --- | --- |
+| One-time download | About 603 MB of model files plus Python and packages |
+| Installation space on a Mac | Allow 3 GB free. The tested Apple Silicon installation occupies about 1.1 GB, excluding shared package caches and Python itself. |
+| Archive growth | 2 KiB per image vector. Eight hours with two cameras at ten-second intervals adds about 11.25 MiB of vectors. Previews, extra samples, database overhead and films use additional space. |
+
+Preview the setup first. Only the second command downloads files. It requires `uv` and `curl`, installs an isolated Python 3.13 environment, checks packages and model files against pinned hashes and converts the weights locally to safetensors. The files live in `~/.local/share/dashcam-toolkit/ai`.
+
+```bash
+python3 scripts/dashcam.py setup-ai
+python3 scripts/dashcam.py setup-ai --install
+```
+
+The add-on enables automatic ranking in Trip Memory. It scores both exterior cameras, checks up to four nearby frames around each of up to twelve promising moments when originals are online, and puts the strongest pick first. The films keep chronological order. Reviewed `--picks` and `--collection` take precedence. The searchable index keeps the full selection window. Original footage, previews and derived features stay local.
+
+Each landscape gets three descriptions and the same scoring rules. A straight desert highway can rank alongside a snowy pass, a coastal bend or a road through farmland. Related views such as dunes and mesas count as one scene type when choosing a varied album. The model also checks for obscured windscreens, service stops and traffic. Scene labels describe visual similarities and can be wrong, especially where two landscapes meet.
+
+```bash
+python3 scripts/dashcam.py trip-memory ~/Dashcam --every 10
+python3 scripts/dashcam.py index ~/Dashcam --ai --every 10
+python3 scripts/dashcam.py ask "an illuminated bridge at night" --ai --gallery
+python3 scripts/dashcam.py ask --like ~/Pictures/lake.jpg --ai --limit 5
+```
+
+Search uses existing vectors from an AI trip or an AI index. Use the same `--memory` folder for both. A trip with reviewed picks skips automatic analysis, so index separately for semantic search if needed. Resume an AI index with `index --resume --ai`.
+
+Automatic mode prefers Apple Silicon acceleration and retries on the CPU if the GPU fails. Use `--device cpu` or `--device mps` to request a specific processor. Try `--batch-size 4` for less memory use. The default is 16, with a range of 1–64. The trip's `memory.json` records the device, newly encoded images and reused vectors. Use `trip-memory --no-ai` to skip AI once. Switch automatic ranking off or on with `setup-ai --disable` and `setup-ai --enable`. Both keep the installation and local index.
+
+### Custom models and text recognition
 
 For visible signs, install [Tesseract](https://tesseract-ocr.github.io/tessdoc/Command-Line-Usage.html) locally and use `index ~/Dashcam --ocr`. For semantic ranking, install PyTorch, Pillow and Transformers in the Python environment used by the CLI and supply a complete local [CLIP model and processor](https://huggingface.co/docs/transformers/model_doc/clip) with safetensors weights.
 
@@ -94,7 +128,7 @@ python3 scripts/dashcam.py index ~/Dashcam --deep --model ~/models/clip
 python3 scripts/dashcam.py ask "a suspension bridge in the rain" --model ~/models/clip --limit 8 --gallery
 ```
 
-Use the same model directory for both steps. Supply the original recognition options when resuming. The toolkit never downloads weights. Without recognition, add notes for objects and landmarks you see. Check the actual frame before making a claim.
+Use the same model directory for both steps. Supply the original recognition options when resuming. Custom model loading, indexing and search never download weights. Without recognition, add notes for objects and landmarks you see. Check the actual frame before making a claim.
 
 ## Choosing a camera
 

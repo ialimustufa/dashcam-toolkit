@@ -8,6 +8,7 @@ from itertools import groupby
 from pathlib import Path
 
 from . import archive, common, gps, motion, trip_route
+from .fingerprints import snapshot
 
 
 def discover(paths, video_exts):
@@ -64,8 +65,9 @@ def remember(db, paths):
                 "SELECT 1 FROM verified_logs WHERE path=? AND signature=?", (str(path), sig)
             ).fetchone():
                 continue
+            before = snapshot(path)
             samples = trip_route.read_log(path, lo, hi)
-            if archive.signature(path) != sig:
+            if snapshot(path) != before:
                 raise ValueError("file changed while reading")
         except (OSError, ValueError, csv.Error) as exc:
             common.warn(f"Skipping GPS log {path.name}. {exc}")

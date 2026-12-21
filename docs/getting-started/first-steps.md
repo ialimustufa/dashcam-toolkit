@@ -7,7 +7,7 @@ python3 scripts/dashcam.py doctor
 ```
 
 ```text
-dashcam-toolkit 1.0.0
+dashcam-toolkit 3.1.0
 Python      3.13.1  ok
 ffmpeg      ok  (ffmpeg version 8.1)
 ffprobe     ok  (ffprobe version 8.1)
@@ -55,7 +55,7 @@ Add `--clips` to list every clip, or `--json` for machine-readable output.
 
 ## Where results go
 
-Every command writes **new** files and leaves the camera's files as they are. By default the results go into a `dashcam-output` folder next to your footage, with a sub-folder per task:
+The examples above leave your originals intact. Most video exports go into a `dashcam-output` folder next to your footage, with a subfolder per task.
 
 ```text
 ~/Dashcam/
@@ -69,7 +69,9 @@ Every command writes **new** files and leaves the camera's files as they are. By
     └── private/                 shareable copies
 ```
 
-Later scans skip `dashcam-output`, so results are never mistaken for footage. Use `--out` on any command to put results somewhere else.
+Later scans skip `dashcam-output`, so results are never mistaken for footage. Use `--out` on supported commands to change the destination.
+
+[Road Memory](../guides/road-memory.md) keeps a private index and previews in `~/dashcam-memory/` by default. Use `--memory DIR` to select another archive. An index cannot replace a backup of your recordings.
 
 ## About times
 

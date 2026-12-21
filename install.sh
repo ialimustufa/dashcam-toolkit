@@ -12,6 +12,8 @@
 #   --list         show supported agents, which are detected, and where the skill goes
 #   --uninstall    remove the skill (from detected agents, or those given with --agent)
 #   --from DIR     install from a local copy of the repo instead of downloading
+#   --with-ai      install and enable the shared CLIP add-on without prompting
+#   --no-ai        skip the CLIP offer and leave any existing add-on unchanged
 #   --dry-run      show what would happen without changing anything
 #   -h, --help     show this help
 #
@@ -46,7 +48,7 @@ trae|Trae|.trae|.trae/skills
 cline|Cline|.cline|.agents/skills
 "
 
-  local mode="install" all=0 dry=0 from="" wanted=""
+  local mode="install" all=0 dry=0 from="" wanted="" ai="ask"
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -58,9 +60,14 @@ cline|Cline|.cline|.agents/skills
       --uninstall) mode="uninstall" ;;
       --from)      [ $# -ge 2 ] || { echo "--from needs a folder" >&2; return 2; }
                    from="$2"; shift ;;
+      --with-ai|--no-ai)
+                   if [ "$ai" != "ask" ] && [ "$ai" != "$1" ]; then
+                     echo "Choose either --with-ai or --no-ai." >&2; return 2
+                   fi
+                   ai="$1" ;;
       --dry-run)   dry=1 ;;
-      -h|--help)   sed -n '2,20p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'
-                   [ -n "${BASH_SOURCE[0]:-}" ] || echo "See https://github.com/$REPO#installing-the-skill"
+      -h|--help)   sed -n '2,21p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'
+                   [ -n "${BASH_SOURCE[0]:-}" ] || echo "See https://ialimustufa.github.io/dashcam-toolkit/getting-started/install/"
                    return 0 ;;
       *) echo "Unknown option: $1 (try --help)" >&2; return 2 ;;
     esac
@@ -155,7 +162,7 @@ EOF
     fi
   fi
 
-  local done_dirs="" ok=0 skipped=0 failed=0 dest pdest
+  local done_dirs="" ok=0 skipped=0 failed=0 dest pdest entry=""
   while IFS='|' read -r id label dir; do
     [ -n "$id" ] || continue
     dest="$HOME/$dir/$SKILL_NAME"
@@ -206,6 +213,7 @@ EOF
        && chmod +x "$stage/scripts/dashcam.py" \
        && rm -rf "$dest" \
        && mv "$stage" "$dest"; then
+      entry="$dest/scripts/dashcam.py"
       echo "  ok    $label -> $pdest"
       ok=$((ok + 1))
     else
@@ -219,6 +227,9 @@ EOF
 
   echo
   if [ "$dry" -eq 1 ]; then
+    if [ "$mode" = "install" ] && [ "$ai" = "--with-ai" ]; then
+      echo "Would install and enable optional CLIP once (about 1.1 GB installed on Mac)."
+    fi
     echo "Dry run: nothing was changed."
   elif [ "$mode" = "uninstall" ]; then
     echo "Removed from $ok folder(s)."
@@ -237,6 +248,24 @@ EOF
         Linux)  echo "  Install it with: sudo apt install ffmpeg  (or your distro's package manager)" ;;
         *)      echo "  Install it with: winget install Gyan.FFmpeg  (or see https://ffmpeg.org/download.html)" ;;
       esac
+    fi
+    if [ -n "$entry" ] && [ "$ai" != "--no-ai" ]; then
+      # All agent copies use the same model. Never read an answer from a piped script.
+      local python="python3"
+      if ! command -v python3 >/dev/null 2>&1; then python="py"; fi
+      if [ "$ai" = "--with-ai" ]; then
+        if ! "$python" "$entry" setup-ai --install </dev/null; then
+          echo "CLIP setup failed. The standard toolkit is still installed." >&2
+          return 1
+        fi
+      elif [ -z "${CI:-}" ] && [ -t 1 ] && command -v "$python" >/dev/null 2>&1 && ( : </dev/tty ) 2>/dev/null; then
+        if ! "$python" "$entry" setup-ai --prompt </dev/tty; then
+          echo "CLIP setup failed. The standard toolkit is still installed." >&2
+          return 1
+        fi
+      else
+        echo "Optional CLIP unchanged. To add it later, run the installer with --with-ai."
+      fi
     fi
   fi
   [ "$failed" -eq 0 ]

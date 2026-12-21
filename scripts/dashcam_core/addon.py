@@ -121,17 +121,33 @@ def install():
 
 
 def setup(a):
+    if a.prompt and ready():
+        state = "on" if ENABLED.is_file() else "off"
+        print(f"CLIP is already installed. Automatic trip ranking stays {state}.")
+        return
     print("Optional local AI • OpenAI CLIP ViT-B/16")
-    print("Find scenic views, reduce repeated stops and search images by description.")
-    print("Downloads about 603 MB of model files plus Python packages. Allow 3 GB free for setup on Mac.")
-    print("Typical Mac install: 1.12 GB, excluding shared package caches, Python and your trip files.")
-    print("Each cached image vector adds 2 KiB before database overhead. Footage stays local.")
-    print("Apple Silicon GPU when available, otherwise CPU. No API key.")
-    print(f"Location: {ROOT}", flush=True)
+    print("Rank scenic photos and search by description or example image. Footage stays local.")
+    print("About 1.1 GB installed on Mac, including 603 MB of model files and the add-on packages.")
+    print("Allow 3 GB free during Mac setup. Python and shared caches use extra space.")
+    print("Other platforms may need more space. Setup requires uv and curl.")
+    if a.prompt:
+        try:
+            answer = (
+                input("Install CLIP and enable automatic trip ranking? [y/N] ") if sys.stdin.isatty() else ""
+            )
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Skipped CLIP. You can add it later with setup-ai --install.")
+            return
+    else:
+        print("Each cached image vector adds 2 KiB before database overhead.")
+        print("Apple Silicon GPU when available, otherwise CPU. No API key.")
+        print(f"Location: {ROOT}", flush=True)
     try:
-        if a.install:
+        if a.install or a.prompt:
             install()
-        if a.enable or a.install:
+        if a.enable or a.install or a.prompt:
             if not ready():
                 raise ValueError("Run setup-ai --install first.")
             ENABLED.touch()
@@ -152,6 +168,7 @@ def setup(a):
 def register(sub):
     p = sub.add_parser("setup-ai", help="preview optional local CLIP features, storage and installation")
     actions = p.add_mutually_exclusive_group()
+    actions.add_argument("--prompt", action="store_true", help="offer CLIP interactively on first install")
     actions.add_argument(
         "--install", action="store_true", help="download, verify and enable the local add-on"
     )

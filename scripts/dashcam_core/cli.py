@@ -68,6 +68,28 @@ def register(sub):
             "--location", type=location, help="fallback LAT,LON for solar calculations without GPS"
         )
         p.add_argument("--gap", type=above_zero, default=5, help="gap between drives, in minutes")
+        if name in ("trip-memory", "index", "ask"):
+            ai = p.add_mutually_exclusive_group()
+            ai.add_argument("--ai", action="store_true", default=None, help="use the installed CLIP add-on")
+            ai.add_argument(
+                "--model", help="custom local CLIP safetensors directory in this Python environment"
+            )
+            if name == "trip-memory":
+                ai.add_argument(
+                    "--no-ai", action="store_false", dest="ai", default=None, help="use standard selection"
+                )
+            p.add_argument(
+                "--device",
+                choices=("auto", "mps", "cpu"),
+                default="auto",
+                help="AI processor (auto prefers Apple GPU)",
+            )
+            p.add_argument(
+                "--batch-size",
+                type=count_above_zero,
+                default=16,
+                help="images per AI batch (1–64, default 16)",
+            )
         if name in ("index", "wrapped"):
             p.add_argument(
                 "--gps-log",
@@ -101,7 +123,7 @@ def register(sub):
                 p.add_argument("--collection", help="restrict scenic choices to a saved collection")
                 p.add_argument("--gps-log", type=Path, help="70mai GPSData log for an explicit time range")
                 p.add_argument("--picks", type=Path, help="reviewed scenic frame IDs and captions in JSON")
-                p.add_argument("--best", type=count_above_zero, default=24, help="photo limit (default 24)")
+                p.add_argument("--best", type=count_above_zero, default=72, help="photo limit (default 72)")
                 p.add_argument("--album-only", action="store_true", help="skip both films")
                 return p
             p.add_argument(
@@ -150,18 +172,14 @@ def register(sub):
     mode.add_argument("--lite", action="store_true", help="metadata and GPS only")
     mode.add_argument("--deep", action="store_true", help="denser sampling with larger previews")
     p.add_argument("--ocr", action="store_true", help="index visible text with local Tesseract")
-    p.add_argument("--model", help="local CLIP safetensors directory for semantic search")
     p.add_argument("--status", "--stats", action="store_true")
     p.add_argument("--resume", action="store_true", help="rescan registered roots, reusing completed work")
-    p.add_argument(
-        "--rebuild", action="store_true", help="refresh derived data without dropping annotations"
-    )
+    p.add_argument("--rebuild", action="store_true", help="refresh derived data without dropping annotations")
     p.add_argument("--verify", action="store_true", help="check SQLite integrity and source availability")
     p.add_argument("--cache-mb", type=int, help="trim uncollected online previews to this size")
     p = command("ask", "search and curate the memories you indexed")
     p.add_argument("words", nargs="*")
     p.add_argument("--like", type=Path, help="reference photo")
-    p.add_argument("--model", help="same local CLIP model directory used for indexing")
     p.add_argument("--limit", type=count_above_zero, default=100)
     p.add_argument("--gallery", action="store_true", help="build an offline gallery")
     p.add_argument("--save", help="name a standing text search")
@@ -186,9 +204,7 @@ def register(sub):
     p.add_argument(
         "--original", action="store_true", help="also export the ungraded original-resolution still"
     )
-    p.add_argument(
-        "--preview", action="store_true", help="show the selection as an HTML contact sheet only"
-    )
+    p.add_argument("--preview", action="store_true", help="show the selection as an HTML contact sheet only")
     p = command("sunset", "rank sunlight and twilight scenes and create an offline atlas")
     phases = p.add_mutually_exclusive_group()
     for name in ("sunrise", "sunset", "golden-hour", "blue-hour", "twilight"):
